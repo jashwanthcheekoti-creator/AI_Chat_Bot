@@ -20,6 +20,7 @@ export function CoreSphere({ radius = 1.42, segments = 64, interactionRef }) {
     () => ({
       uTime: { value: 0 },
       uActivityIntensity: { value: 1.0 },
+      uCoreCompression: { value: 0.0 },
       uCursorDir: { value: new THREE.Vector3(0, 0, 1) },
       uCursorStrength: { value: 0 },
       uDeepNavy: { value: new THREE.Color('#03081a') },
@@ -53,10 +54,12 @@ export function CoreSphere({ radius = 1.42, segments = 64, interactionRef }) {
     const ir = interactionRef?.current
     const speed = ir?.activitySpeed ?? 1.0
     const intensity = ir?.activityIntensity ?? 1.0
+    const compression = ir?.coreCompression ?? 0.0
 
     if (innerMatRef.current) {
       innerMatRef.current.uniforms.uTime.value += delta * speed
       innerMatRef.current.uniforms.uActivityIntensity.value = intensity
+      innerMatRef.current.uniforms.uCoreCompression.value = compression
       if (ir) {
         innerMatRef.current.uniforms.uCursorDir.value.copy(ir.cursorDir)
         innerMatRef.current.uniforms.uCursorStrength.value = ir.cursorStrength

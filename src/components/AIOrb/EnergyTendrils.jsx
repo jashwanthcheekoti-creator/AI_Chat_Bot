@@ -21,6 +21,9 @@ function createPassUniforms(widthScale, layerMode) {
     uClickDir: { value: new THREE.Vector3(0, 0, 1) },
     uClickPulse: { value: 0 },
     uClickProgress: { value: 0 },
+    uBurstEnergy: { value: 0 },
+    uBurstWave: { value: 0 },
+    uTendrilExtension: { value: 1.0 },
     uColorRoyalBlue: { value: new THREE.Color('#1735d5') },
     uColorElectricBlue: { value: new THREE.Color('#246bff') },
     uColorCyan: { value: new THREE.Color('#35dfff') },
@@ -59,6 +62,9 @@ export function EnergyTendrils({ tendrilCount = 7, interactionRef }) {
       uClickDir: { value: new THREE.Vector3(0, 0, 1) },
       uClickPulse: { value: 0 },
       uClickProgress: { value: 0 },
+      uBurstEnergy: { value: 0 },
+      uBurstWave: { value: 0 },
+      uTendrilExtension: { value: 1.0 },
       uColorCyan: { value: new THREE.Color('#35dfff') },
       uColorMagenta: { value: new THREE.Color('#d52bba') },
     }),
@@ -85,6 +91,9 @@ export function EnergyTendrils({ tendrilCount = 7, interactionRef }) {
         u.uClickDir.value.copy(ir.clickDir)
         u.uClickPulse.value = ir.clickPulse
         u.uClickProgress.value = ir.clickProgress
+        u.uBurstEnergy.value = ir.burstEnergy
+        u.uBurstWave.value = ir.burstWave
+        u.uTendrilExtension.value = ir.tendrilExtension
       }
     }
 
@@ -99,6 +108,9 @@ export function EnergyTendrils({ tendrilCount = 7, interactionRef }) {
         pu.uClickDir.value.copy(ir.clickDir)
         pu.uClickPulse.value = ir.clickPulse
         pu.uClickProgress.value = ir.clickProgress
+        pu.uBurstEnergy.value = ir.burstEnergy
+        pu.uBurstWave.value = ir.burstWave
+        pu.uTendrilExtension.value = ir.tendrilExtension
       }
     }
   })

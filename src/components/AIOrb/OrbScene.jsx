@@ -22,6 +22,7 @@ export function OrbScene({
   isPointerActiveRef,
   clickTriggerRef,
   activityStateRef,
+  isFullscreenRef,
 }) {
   const groupRef = useRef(null)
   const cursorOffsetRef = useRef({ x: 0, y: 0 })
@@ -34,6 +35,13 @@ export function OrbScene({
     clickDir: new THREE.Vector3(0, 0, 1),
     clickPulse: 0,
     clickProgress: 0,
+    burstTarget: 0,
+    burstEnergy: 0,
+    burstWave: 0,
+    burstTimer: -1,
+    burstStartExt: 1.0,
+    tendrilExtension: 1.0,
+    coreCompression: 0.0,
     activitySpeed: 1.0,
     activityIntensity: 1.0,
     activityBreath: 0.0,
@@ -116,12 +124,17 @@ export function OrbScene({
     ir.cursorActivity +=
       (targetActivity - ir.cursorActivity) * (1 - Math.exp(-activityRate * dt))
 
-    // 3. Click burst & expanding ripple state
+    // 3. Click ripple & 3-phase fullscreen Implosion -> Compression -> Explosion state machine
     if (clickTriggerRef?.current) {
       clickTriggerRef.current = false
       ir.clickDir.copy(worldDir)
       ir.clickPulse = 1.0
       ir.clickProgress = 0.0
+
+      if (isFullscreenRef?.current) {
+        ir.burstTimer = 0.0
+        ir.burstStartExt = ir.tendrilExtension
+      }
     }
 
     if (ir.clickPulse > 0.001) {
@@ -131,15 +144,69 @@ export function OrbScene({
       ir.clickPulse = 0
     }
 
-    // 4. Smoothly damped activity state (idle / thinking / responding)
+    let burstScaleOffset = 0.0
+    if (ir.burstTimer >= 0.0) {
+      ir.burstTimer += dt
+      const bt = ir.burstTimer
+
+      if (bt < 0.34) {
+        // PHASE 1: IMPLOSION (0.00s -> 0.34s) - rapid inward retraction
+        const u = bt / 0.34
+        const ease = u * u * (3.0 - 2.0 * u)
+        ir.tendrilExtension = THREE.MathUtils.lerp(ir.burstStartExt, 0.06, ease)
+        ir.coreCompression = ease * 0.55
+        ir.burstEnergy = 0.0
+        ir.burstWave = 1.0 - ease // Inward-traveling wave
+        burstScaleOffset = -0.07 * ease
+      } else if (bt < 0.58) {
+        // PHASE 2: ENERGY COMPRESSION (0.34s -> 0.58s) - hold & concentrate core
+        const u = (bt - 0.34) / 0.24
+        const ease = Math.sin(u * Math.PI * 0.5)
+        ir.tendrilExtension = 0.06
+        ir.coreCompression = 0.55 + ease * 0.45
+        ir.burstEnergy = 0.0
+        ir.burstWave = 0.0
+        burstScaleOffset = -0.07 - 0.03 * ease
+      } else if (bt < 0.92) {
+        // PHASE 3A: EXPLOSION RELEASE (0.58s -> 0.92s) - shoot outward beyond normal reach
+        const u = (bt - 0.58) / 0.34
+        const easeOut = 1.0 - Math.pow(1.0 - u, 3.0)
+        ir.tendrilExtension = THREE.MathUtils.lerp(0.06, 1.34, easeOut)
+        ir.coreCompression = (1.0 - easeOut) * 1.0
+        ir.burstEnergy = easeOut
+        ir.burstWave = easeOut * 0.72
+        burstScaleOffset = THREE.MathUtils.lerp(-0.1, 0.06, easeOut)
+      } else if (bt < 2.25) {
+        // PHASE 3B: SETTLE (0.92s -> 2.25s) - gradually return to idle
+        const u = (bt - 0.92) / 1.33
+        const ease = 1.0 - Math.pow(1.0 - u, 2.2)
+        ir.tendrilExtension = THREE.MathUtils.lerp(1.34, 1.0, ease)
+        ir.coreCompression = 0.0
+        ir.burstEnergy = 1.0 - ease
+        ir.burstWave = 0.72 + ease * 0.55
+        burstScaleOffset = THREE.MathUtils.lerp(0.06, 0.0, ease)
+      } else {
+        ir.burstTimer = -1.0
+        ir.tendrilExtension = 1.0
+        ir.coreCompression = 0.0
+        ir.burstEnergy = 0.0
+        ir.burstWave = 0.0
+      }
+    }
+
+    // 4. Smoothly damped activity state + burst boost
     const stateKey = activityStateRef?.current ?? 'idle'
     const targets = ACTIVITY_TARGETS[stateKey] ?? ACTIVITY_TARGETS.idle
     const actDamp = 1 - Math.exp(-3.2 * dt)
-    ir.activitySpeed += (targets.speed - ir.activitySpeed) * actDamp
-    ir.activityIntensity += (targets.intensity - ir.activityIntensity) * actDamp
-    ir.activityBreath += (targets.breath - ir.activityBreath) * actDamp
+    const targetSpeed = targets.speed + ir.burstEnergy * 1.55 + ir.coreCompression * 0.65
+    const targetIntensity = targets.intensity + ir.burstEnergy * 0.38 + ir.coreCompression * 0.35
+    const targetBreath = targets.breath + ir.burstEnergy * 0.045
 
-    const scaleBreath = 1.0 + Math.sin(t * 2.4) * ir.activityBreath
+    ir.activitySpeed += (targetSpeed - ir.activitySpeed) * actDamp
+    ir.activityIntensity += (targetIntensity - ir.activityIntensity) * actDamp
+    ir.activityBreath += (targetBreath - ir.activityBreath) * actDamp
+
+    const scaleBreath = 1.0 + Math.sin(t * 2.4) * ir.activityBreath + burstScaleOffset
     groupRef.current.scale.setScalar(scaleBreath)
   })
 

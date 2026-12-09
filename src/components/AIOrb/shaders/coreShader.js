@@ -82,6 +82,7 @@ export const coreVertexShader = /* glsl */ `
 export const coreInnerFragmentShader = /* glsl */ `
   uniform float uTime;
   uniform float uActivityIntensity;
+  uniform float uCoreCompression;
   uniform vec3 uDeepNavy;
   uniform vec3 uRoyalBlue;
   uniform vec3 uViolet;
@@ -113,18 +114,22 @@ export const coreInnerFragmentShader = /* glsl */ `
     vec3 color = mix(uDeepNavy, uRoyalBlue, smoothstep(0.22, 0.68, plasma) * 0.9);
     color = mix(color, uViolet, smoothstep(0.32, 0.74, violetField) * 0.85);
 
-    float magentaHighlight = smoothstep(0.56, 0.84, violetField * plasma * 1.85);
-    color = mix(color, uMagenta, magentaHighlight * 0.68);
+    float magentaHighlight = smoothstep(0.48, 0.88, violetField * plasma * 1.75);
+    color = mix(color, uMagenta, magentaHighlight * 0.58);
 
-    float cyanPocket = smoothstep(0.68, 0.92, plasma);
-    color += uCyanHighlight * cyanPocket * 0.55;
+    float cyanPocket = smoothstep(0.58, 0.94, plasma);
+    color += uCyanHighlight * cyanPocket * 0.38;
 
-    // Subtle rhythmic pulse when thinking/responding
-    float activityPulse = 1.0 + (uActivityIntensity - 1.0) * (0.65 + 0.35 * sin(uTime * 2.8));
+    // Concentrated cyan-purple core glow during Phase 2 compression (kept below Bloom flicker)
+    vec3 compressionGlow = mix(uViolet, uCyanHighlight, 0.55) * uCoreCompression * (0.35 + 0.35 * ndotv);
+    color += compressionGlow;
+
+    // Smooth, restrained rhythmic pulse when thinking/responding
+    float activityPulse = 1.0 + (uActivityIntensity - 1.0) * (0.72 + 0.16 * sin(uTime * 1.6));
 
     // Fade softly toward the edges of the inner volume
     float softEdge = smoothstep(0.0, 0.55, ndotv);
-    float alpha = clamp((0.28 + plasma * 0.32) * (0.45 + 0.55 * softEdge) * mix(1.0, uActivityIntensity, 0.45), 0.18, 0.74);
+    float alpha = clamp((0.28 + plasma * 0.32 + uCoreCompression * 0.22) * (0.45 + 0.55 * softEdge) * mix(1.0, uActivityIntensity, 0.45), 0.18, 0.80);
 
     gl_FragColor = vec4(color * activityPulse, alpha);
   }

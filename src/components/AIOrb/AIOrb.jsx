@@ -11,21 +11,30 @@ import { QUALITY_PRESETS } from './qualityPresets'
  * - quality: 'low' | 'medium' | 'high' (default: 'high')
  * - activityState: 'idle' | 'thinking' | 'responding' (default: 'idle')
  * - particleCount: optional number to override the preset shell particle count
+ * - onClick: optional click handler for container interactions (e.g. fullscreen toggle)
  * - className: optional Tailwind/CSS classes for sizing & positioning
  */
 export function AIOrb({
   quality = 'high',
   activityState = 'idle',
+  isFullscreen = false,
+  disableBloom = false,
   particleCount,
+  onClick,
   className = 'w-full h-full',
 }) {
   const isPointerActiveRef = useRef(false)
   const clickTriggerRef = useRef(false)
   const activityStateRef = useRef(activityState)
+  const isFullscreenRef = useRef(isFullscreen)
 
   useEffect(() => {
     activityStateRef.current = activityState
   }, [activityState])
+
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen
+  }, [isFullscreen])
 
   const handlePointerEnter = (event) => {
     if (event.pointerType !== 'touch') {
@@ -54,6 +63,7 @@ export function AIOrb({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       onPointerDown={handlePointerDown}
+      onClick={onClick}
       className={`relative overflow-hidden select-none cursor-pointer ${className}`}
       style={{
         background:
@@ -74,15 +84,18 @@ export function AIOrb({
           isPointerActiveRef={isPointerActiveRef}
           clickTriggerRef={clickTriggerRef}
           activityStateRef={activityStateRef}
+          isFullscreenRef={isFullscreenRef}
         />
 
         <EffectComposer multisampling={qualityConfig.multisampling}>
-          <Bloom
-            intensity={0.78}
-            luminanceThreshold={0.66}
-            luminanceSmoothing={0.32}
-            mipmapBlur
-          />
+          {!disableBloom && (
+            <Bloom
+              intensity={0.6}
+              luminanceThreshold={0.78}
+              luminanceSmoothing={0.32}
+              mipmapBlur={false}
+            />
+          )}
           <Vignette eskil={false} offset={0.22} darkness={0.58} />
         </EffectComposer>
       </Canvas>
