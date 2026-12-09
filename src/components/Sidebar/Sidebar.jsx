@@ -1,9 +1,4 @@
-const PLACEHOLDER_CHATS = [
-  'System Architecture Review',
-  '3D Shader Optimization',
-  'React Component Patterns',
-  'API Design & Contracts',
-]
+import { useRef, useState } from 'react'
 
 /**
  * Left navigation sidebar (~196px on desktop, slide-over drawer on mobile).
@@ -11,14 +6,46 @@ const PLACEHOLDER_CHATS = [
 export function Sidebar({
   isOpen = false,
   onClose,
-  activeChat = null,
+  conversations = [],
+  activeChatId = null,
   onSelectChat,
   onNewChat,
+  onDeleteChat,
+  onRenameChat,
 }) {
+  const [editingId, setEditingId] = useState(null)
+  const [draftTitle, setDraftTitle] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+  const skipBlurCommitRef = useRef(false)
+
+  const startEditing = (conversation) => {
+    setConfirmDeleteId(null)
+    skipBlurCommitRef.current = false
+    setEditingId(conversation.id)
+    setDraftTitle(conversation.title)
+  }
+
+  const commitRename = (chatId) => {
+    if (skipBlurCommitRef.current) {
+      skipBlurCommitRef.current = false
+      return
+    }
+    const trimmed = draftTitle.trim()
+    if (trimmed) {
+      onRenameChat?.(chatId, trimmed)
+    }
+    setEditingId(null)
+  }
+
+  const cancelRename = () => {
+    skipBlurCommitRef.current = true
+    setEditingId(null)
+  }
+
   const content = (
     <div className="w-[196px] h-full bg-[#050d20] border-r border-slate-800/60 flex flex-col justify-between select-none">
       {/* Top branding + New Chat */}
-      <div className="p-3.5 flex flex-col gap-4 min-h-0">
+      <div className="p-3.5 flex flex-col gap-4 min-h-0 flex-1">
         <div className="flex items-center justify-between px-1 pt-0.5">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-[#12d9f5] shadow-[0_0_8px_#12d9f5]" />
@@ -42,6 +69,8 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => {
+            setConfirmDeleteId(null)
+            setEditingId(null)
             onNewChat?.()
             onClose?.()
           }}
@@ -52,31 +81,152 @@ export function Sidebar({
         </button>
 
         {/* Recent Chats */}
-        <div className="flex flex-col gap-1.5 min-h-0">
+        <div className="flex flex-col gap-1.5 min-h-0 flex-1">
           <p className="px-1.5 text-[10px] font-medium uppercase tracking-widest text-[#6b7a99]">
             Recent Chats
           </p>
-          <nav className="flex flex-col gap-0.5 overflow-y-auto">
-            {PLACEHOLDER_CHATS.map((title) => {
-              const isSelected = activeChat === title
-              return (
-                <button
-                  key={title}
-                  type="button"
-                  onClick={() => {
-                    onSelectChat?.(title)
-                    onClose?.()
-                  }}
-                  className={`w-full text-left truncate rounded-md px-2.5 py-1.5 text-xs transition-colors focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/40 cursor-pointer ${
-                    isSelected
-                      ? 'bg-slate-800/70 text-[#f2f6ff]'
-                      : 'text-[#8d9bb5] hover:bg-slate-800/45 hover:text-[#f2f6ff]'
-                  }`}
-                >
-                  {title}
-                </button>
-              )
-            })}
+          <nav className="flex flex-col gap-0.5 overflow-y-auto pr-0.5">
+            {conversations.length === 0 ? (
+              <p className="px-2.5 py-2 text-xs text-[#6b7a99]">
+                No conversations yet
+              </p>
+            ) : (
+              conversations.map((conversation) => {
+                const isSelected = activeChatId === conversation.id
+                const isEditing = editingId === conversation.id
+                const isConfirmingDelete = confirmDeleteId === conversation.id
+
+                if (isEditing) {
+                  return (
+                    <div key={conversation.id} className="px-1 py-0.5">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={draftTitle}
+                        onChange={(event) => setDraftTitle(event.target.value)}
+                        onBlur={() => commitRename(conversation.id)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            commitRename(conversation.id)
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault()
+                            cancelRename()
+                          }
+                        }}
+                        aria-label="Rename conversation"
+                        className="w-full rounded-md border border-[#12d9f5]/55 bg-[#071225] px-2 py-1 text-xs text-[#f2f6ff] focus:outline-none"
+                      />
+                    </div>
+                  )
+                }
+
+                return (
+                  <div
+                    key={conversation.id}
+                    className={`group flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors ${
+                      isSelected
+                        ? 'bg-slate-800/70 text-[#f2f6ff]'
+                        : 'text-[#8d9bb5] hover:bg-slate-800/45 hover:text-[#f2f6ff]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteId(null)
+                        onSelectChat?.(conversation.id)
+                        onClose?.()
+                      }}
+                      className="flex-1 min-w-0 text-left truncate py-0.5 focus:outline-none cursor-pointer"
+                    >
+                      {conversation.title}
+                    </button>
+
+                    {isConfirmingDelete ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setConfirmDeleteId(null)
+                            onDeleteChat?.(conversation.id)
+                          }}
+                          aria-label="Confirm delete conversation"
+                          title="Confirm delete"
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-rose-500/20 text-rose-300 border border-rose-400/40 hover:bg-rose-500/30 cursor-pointer"
+                        >
+                          Del
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setConfirmDeleteId(null)
+                          }}
+                          aria-label="Cancel delete"
+                          title="Cancel"
+                          className="rounded px-1 py-0.5 text-[10px] text-[#8d9bb5] hover:text-[#f2f6ff] cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            startEditing(conversation)
+                          }}
+                          aria-label="Rename conversation"
+                          title="Rename"
+                          className="p-1 rounded text-[#8d9bb5] hover:text-[#12d9f5] cursor-pointer"
+                        >
+                          <svg
+                            className="h-3 w-3"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setConfirmDeleteId(conversation.id)
+                          }}
+                          aria-label="Delete conversation"
+                          title="Delete"
+                          className="p-1 rounded text-[#8d9bb5] hover:text-rose-400 cursor-pointer"
+                        >
+                          <svg
+                            className="h-3 w-3"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 6h18" />
+                            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
           </nav>
         </div>
       </div>
