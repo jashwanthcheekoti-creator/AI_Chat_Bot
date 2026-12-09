@@ -39,58 +39,58 @@ const PRIMARY_PRESETS = [
   {
     theta: 0.05,
     phi: 0.12,
-    bias: [0.92, 0.14, -0.12],
-    len: 2.15,
+    bias: [0.92, 0.12, -0.12],
+    len: 2.10,
     tone: 0.14,
-    branchT: 0.31,
+    branches: [0.30, 0.56],
   },
   {
     theta: Math.PI - 0.08,
     phi: -0.10,
-    bias: [-0.92, -0.14, 0.15],
-    len: 2.25,
+    bias: [-0.92, -0.12, 0.15],
+    len: 2.15,
     tone: 0.22,
-    branchT: 0.44,
+    branches: [0.28, 0.52],
   },
   {
     theta: Math.PI - 0.56,
-    phi: 0.58,
-    bias: [-0.70, 0.54, -0.20],
-    len: 1.85,
+    phi: 0.44,
+    bias: [-0.76, 0.36, -0.20],
+    len: 1.72,
     tone: 0.80,
-    branchT: 0.27,
+    branches: [0.34],
   },
   {
     theta: -0.46,
-    phi: -0.54,
-    bias: [0.72, -0.50, 0.22],
-    len: 1.90,
+    phi: -0.42,
+    bias: [0.76, -0.34, 0.22],
+    len: 1.76,
     tone: 0.82,
-    branchT: 0.52,
+    branches: [0.42],
   },
   {
     theta: 0.68,
-    phi: 0.62,
-    bias: [0.58, 0.60, 0.26],
-    len: 1.65,
+    phi: 0.46,
+    bias: [0.64, 0.38, 0.26],
+    len: 1.52,
     tone: 0.32,
-    branchT: null,
+    branches: [0.38],
   },
   {
     theta: Math.PI + 0.48,
-    phi: -0.56,
-    bias: [-0.72, -0.46, -0.18],
-    len: 1.75,
+    phi: -0.44,
+    bias: [-0.76, -0.34, -0.18],
+    len: 1.62,
     tone: 0.78,
-    branchT: null,
+    branches: [],
   },
   {
     theta: 1.95,
-    phi: 0.72,
-    bias: [-0.36, 0.70, 0.28],
-    len: 1.45,
+    phi: 0.48,
+    bias: [-0.42, 0.40, 0.28],
+    len: 1.38,
     tone: 0.42,
-    branchT: null,
+    branches: [],
   },
 ]
 
@@ -126,7 +126,7 @@ function generatePrimaryStream(preset, index, sphereRadius) {
   const origin = rootDir.clone().multiplyScalar(sphereRadius)
   const controlPoints = [origin]
 
-  const steps = 6
+  const steps = 8
   const waveFreq = 1.65 + seededRandom(seed + 4.4) * 0.55
   const twistFreq = 2.25 + seededRandom(seed + 6.8) * 0.75
 
@@ -135,9 +135,10 @@ function generatePrimaryStream(preset, index, sphereRadius) {
     const radialDist = sphereRadius + length * Math.pow(t, 0.92)
     const sWave = Math.sin(t * Math.PI * waveFreq + seed * 0.6)
     const twistWave = Math.sin(t * Math.PI * twistFreq + seed * 1.3) * swirlSign
+    const midWave = Math.sin(t * Math.PI * 3.6 + seed * 2.1) * 0.14
 
-    const arcSweep = sWave * (0.44 + seededRandom(seed + s * 3.1) * 0.30)
-    const sCurve = twistWave * (0.34 + seededRandom(seed + s * 5.7) * 0.24)
+    const arcSweep = sWave * (0.44 + seededRandom(seed + s * 3.1) * 0.30) + midWave
+    const sCurve = twistWave * (0.34 + seededRandom(seed + s * 5.7) * 0.24) - midWave * 0.75
 
     const pt = rootDir
       .clone()
@@ -159,7 +160,8 @@ function generatePrimaryStream(preset, index, sphereRadius) {
       tier: 0,
       seed,
       rootDir,
-      baseWidth: 0.046 + seededRandom(seed + 5.9) * 0.018,
+      // ~18% narrower Tier 0 width with natural stream-to-stream variation
+      baseWidth: 0.036 + seededRandom(seed + 5.9) * 0.018,
       taperPower: 0.9 + seededRandom(seed + 7.2) * 0.35,
       tone: preset.tone,
       points,
@@ -230,8 +232,8 @@ function generateBranchStream(parentCurve, parentStrand, forkT, tier, seed) {
 
   const baseWidth =
     tier === 1
-      ? 0.026 + seededRandom(seed + 16.4) * 0.008
-      : 0.017 + seededRandom(seed + 17.8) * 0.006
+      ? 0.028 + seededRandom(seed + 16.4) * 0.008
+      : 0.014 + seededRandom(seed + 17.8) * 0.006
 
   const tone =
     seededRandom(seed + 2.2) > 0.4
@@ -259,7 +261,7 @@ function generateBranchStream(parentCurve, parentStrand, forkT, tier, seed) {
 function generateIndependentWisp(index, sphereRadius) {
   const seed = index * 53.17 + 109.4
   const theta = seededRandom(seed + 1.1) * Math.PI * 2
-  const phi = (seededRandom(seed + 2.3) - 0.5) * 1.35
+  const phi = (seededRandom(seed + 2.3) - 0.5) * 0.88
 
   const rootDir = new THREE.Vector3(
     Math.cos(phi) * Math.cos(theta),
@@ -275,8 +277,8 @@ function generateIndependentWisp(index, sphereRadius) {
     .addScaledVector(bitangent, Math.sin(angle))
     .normalize()
 
-  const wispLen = 0.62 + seededRandom(seed + 6.7) * 0.42
-  const origin = rootDir.clone().multiplyScalar(sphereRadius + 0.04)
+  const wispLen = 0.42 + seededRandom(seed + 6.7) * 0.56
+  const origin = rootDir.clone().multiplyScalar(sphereRadius + 0.06)
 
   const p1 = origin
     .clone()
@@ -302,8 +304,8 @@ function generateIndependentWisp(index, sphereRadius) {
     tier: 2,
     seed,
     rootDir,
-    baseWidth: 0.016 + seededRandom(seed + 8.9) * 0.006,
-    taperPower: 1.15 + seededRandom(seed + 10.3) * 0.3,
+    baseWidth: 0.014 + seededRandom(seed + 8.9) * 0.006,
+    taperPower: 1.2 + seededRandom(seed + 10.3) * 0.35,
     tone: 0.35 + seededRandom(seed + 12.1) * 0.55,
     points: curve.getPoints(20),
     spawnParticles: false,
@@ -471,11 +473,12 @@ export function createTendrilSystemGeometry({
     )
     strands.push(primaryStrand)
 
-    // Selective secondary branch with independently seeded forkT, angle & curvature
-    if (preset.branchT !== null) {
-      const forkJitter = (seededRandom(primaryStrand.seed + 31.4) - 0.5) * 0.1
-      const forkT = Math.min(Math.max(preset.branchT + forkJitter, 0.2), 0.65)
-      const branchSeed = primaryStrand.seed + 47.3
+    // Selective secondary branches with independently seeded forkT, angle & curvature
+    const branchList = primaryCount >= 6 ? preset.branches : preset.branches.slice(0, 1)
+    branchList.forEach((baseForkT, bIdx) => {
+      const forkJitter = (seededRandom(primaryStrand.seed + 31.4 + bIdx * 11.7) - 0.5) * 0.08
+      const forkT = Math.min(Math.max(baseForkT + forkJitter, 0.2), 0.66)
+      const branchSeed = primaryStrand.seed + 47.3 + bIdx * 29.5
       const { curve: branchCurve, strand: branchStrand } = generateBranchStream(
         primaryCurve,
         primaryStrand,
@@ -486,22 +489,22 @@ export function createTendrilSystemGeometry({
       strands.push(branchStrand)
 
       // Delicate tertiary wisp emerging from selected secondary branches
-      if (i % 2 === 0) {
+      if ((i + bIdx) % 2 === 0) {
         const wispSeed = branchSeed + 39.1
         const { strand: subWisp } = generateBranchStream(
           branchCurve,
           branchStrand,
-          0.38 + seededRandom(wispSeed) * 0.2,
+          0.36 + seededRandom(wispSeed) * 0.22,
           2,
           wispSeed,
         )
         strands.push(subWisp)
       }
-    }
+    })
   }
 
-  // Independent tertiary wisps around the orb
-  const wispCount = primaryCount >= 7 ? 3 : 2
+  // Independent hair-thin tertiary wisps around the orb
+  const wispCount = primaryCount >= 7 ? 6 : primaryCount >= 6 ? 4 : 3
   for (let w = 0; w < wispCount; w++) {
     strands.push(generateIndependentWisp(w, sphereRadius))
   }

@@ -189,7 +189,7 @@ export const coreFragmentShader = /* glsl */ `
     color += mix(uViolet, uCyanHighlight, 0.78) * clickRing * 1.25;
 
     // Keep center translucent so the inner plasma volume shows through with 3D depth
-    float alpha = clamp(0.12 + current * 0.14 + fresnel * 0.58 + clickRing * 0.35, 0.08, 0.86);
+    float alpha = clamp(0.08 + current * 0.13 + fresnel * 0.56 + clickRing * 0.35, 0.06, 0.84);
 
     gl_FragColor = vec4(color, alpha);
   }

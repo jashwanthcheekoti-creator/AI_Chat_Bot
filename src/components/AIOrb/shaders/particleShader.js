@@ -108,6 +108,7 @@ export const ambientParticleVertexShader = /* glsl */ `
   attribute float aSize;
 
   varying float vAlpha;
+  varying float vTone;
 
   void main() {
     vec3 pos = position;
@@ -119,10 +120,11 @@ export const ambientParticleVertexShader = /* glsl */ `
     pos.z += sin(uTime * (speed * 0.6) + aRandom.x * 6.2831) * 0.18;
 
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-    float twinkle = 0.45 + 0.55 * sin(uTime * (1.0 + aRandom.y * 2.0) + aRandom.z * 10.0);
+    float twinkle = 0.42 + 0.58 * sin(uTime * (1.0 + aRandom.y * 2.0) + aRandom.z * 10.0);
 
-    vAlpha = twinkle * (0.35 + aRandom.z * 0.5);
-    gl_PointSize = aSize * uPixelRatio * (18.0 / -mvPosition.z);
+    vAlpha = twinkle * (0.24 + aRandom.z * 0.38);
+    vTone = aRandom.x;
+    gl_PointSize = aSize * uPixelRatio * (14.0 / -mvPosition.z);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
@@ -130,13 +132,19 @@ export const ambientParticleVertexShader = /* glsl */ `
 export const ambientParticleFragmentShader = /* glsl */ `
   uniform vec3 uColor;
   varying float vAlpha;
+  varying float vTone;
 
   void main() {
     vec2 uv = gl_PointCoord - vec2(0.5);
     float dist = length(uv);
     if (dist > 0.5) discard;
 
-    float glow = exp(-dist * dist * 11.0);
-    gl_FragColor = vec4(uColor * 1.4, glow * vAlpha);
+    float glow = exp(-dist * dist * 13.0);
+    vec3 violetAccent = vec3(0.48, 0.20, 0.92);
+    vec3 deepBlue = vec3(0.12, 0.38, 0.96);
+    vec3 tint = mix(deepBlue, uColor, smoothstep(0.25, 0.75, vTone));
+    tint = mix(tint, violetAccent, smoothstep(0.75, 1.0, vTone) * 0.65);
+
+    gl_FragColor = vec4(tint * 1.15, glow * vAlpha);
   }
 `;

@@ -43,13 +43,13 @@ export function ChatArea({ messages = [], onOpenMenu }) {
 
       {/* Main content area */}
       {!hasMessages ? (
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 text-center">
-          {/* Wide borderless stage so outward tendrils flow freely without clipping */}
-          <div className="w-full max-w-[960px] h-[280px] sm:h-[340px] md:h-[400px] max-h-[54vh] shrink-0">
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 pt-0 pb-3 text-center">
+          {/* Wide borderless stage (~620px desktop) for ~367px sphere + unclipped vertical tendrils */}
+          <div className="w-full max-w-[1060px] h-[300px] sm:h-[440px] md:h-[620px] max-h-[72vh] shrink-0">
             <AIOrb quality="high" />
           </div>
 
-          <div className="mt-2 max-w-md space-y-1">
+          <div className="mt-0.5 max-w-md space-y-1">
             <h1 className="text-2xl sm:text-[29px] font-medium tracking-tight text-[#f2f6ff]">
               What can I help with?
             </h1>

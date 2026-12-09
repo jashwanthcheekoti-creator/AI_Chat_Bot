@@ -112,6 +112,7 @@ export const tendrilVertexShader = /* glsl */ `
   varying float vSide;
   varying float vSeed;
   varying float vTone;
+  varying float vTier;
   varying float vInteractBoost;
 
   ${tendrilMotionGLSL}
@@ -121,6 +122,7 @@ export const tendrilVertexShader = /* glsl */ `
     vSide = aSide;
     vSeed = aSeed;
     vTone = aTone;
+    vTier = aTier;
 
     float tierScale = 1.0 - aTier * 0.12;
     float disturbance = 0.0;
@@ -171,8 +173,18 @@ export const tendrilVertexShader = /* glsl */ `
     float sLen = length(sideVec);
     sideVec = sLen > 0.0001 ? sideVec / sLen : vec3(1.0, 0.0, 0.0);
 
-    float taper = 1.0 - pow(smoothstep(0.12, 1.0, aProgress), aTaperPower) * 0.90;
-    float halfWidth = aWidth * uWidthScale * taper * (1.0 + disturbance * 0.24);
+    // Strand hierarchy width & tapering (Tier 0 primary, Tier 1 branch, Tier 2 wisp)
+    float isPrimary = 1.0 - smoothstep(0.0, 0.5, aTier);
+    float isWisp = smoothstep(1.2, 2.0, aTier);
+    float tierWidthMult = mix(0.72, 1.15, isPrimary) * mix(1.0, 0.68, isWisp);
+    float minTipRatio = mix(0.05, 0.08, isPrimary) * mix(1.0, 0.60, isWisp);
+
+    // Subtle organic root flare on primary streams
+    float rootFlare = 1.0 + isPrimary * (1.0 - smoothstep(0.0, 0.22, aProgress)) * 0.25;
+
+    float taperCurve = pow(smoothstep(0.06, 1.0, aProgress), aTaperPower);
+    float taper = mix(1.0, minTipRatio, taperCurve);
+    float halfWidth = aWidth * uWidthScale * tierWidthMult * rootFlare * taper * (1.0 + disturbance * 0.24);
 
     mvPos.xyz += sideVec * (aSide * halfWidth);
 
@@ -194,15 +206,31 @@ export const tendrilFragmentShader = /* glsl */ `
   varying float vSide;
   varying float vSeed;
   varying float vTone;
+  varying float vTier;
   varying float vInteractBoost;
 
   void main() {
     float d = abs(vSide);
     float edgeMask = 1.0 - smoothstep(0.60, 1.0, d);
 
+    float isPrimary = 1.0 - smoothstep(0.0, 0.5, vTier);
+    float isWisp = smoothstep(1.2, 2.0, vTier);
+
+    // Tiered tip fade: wisps & branches fade earlier and softer than primary streams
+    float tipFadeStart = mix(0.58, 0.66, isPrimary) - isWisp * 0.08;
     float rootFade = smoothstep(0.0, 0.06, vProgress);
-    float tipFade = 1.0 - smoothstep(0.64, 1.0, vProgress);
+    float tipFade = 1.0 - smoothstep(tipFadeStart, 1.0, vProgress);
     float endFade = rootFade * tipFade;
+
+    // Visual intensity hierarchy across tiers (applied to alpha only to avoid double-attenuation)
+    // Boost Tier 1 branch distinction; allow selected Tier 2 wisps to fade softly into dark space
+    float wispFade = mix(1.0, 0.45 + 0.55 * fract(vSeed * 1.73), isWisp);
+    float tierOpacity = mix(0.78, 1.0, isPrimary) * mix(1.0, 0.50, isWisp) * wispFade;
+    float filamentTierScale = mix(0.68, 1.0, isPrimary) * mix(1.0, 0.46, isWisp) * wispFade;
+
+    // Restrained procedural plasma density variation & per-strand shimmer
+    float strandShimmer = 0.78 + 0.22 * sin(vSeed * 4.7 + vProgress * 5.2 - uTime * 0.42);
+    float densityBreakup = 0.80 + 0.20 * sin(vProgress * 13.0 + vSeed * 9.3 - uTime * 1.05) * cos(d * 4.5 + vProgress * 5.0);
 
     // Independent traveling energy pulses per tendril
     float speed1 = 0.30 + fract(vSeed * 2.3) * 0.24 + uCursorActivity * 0.24;
@@ -222,28 +250,29 @@ export const tendrilFragmentShader = /* glsl */ `
     float passAlpha = 0.0;
 
     if (uLayerMode < 0.5) {
-      // Pass 1: Broad, soft royal-blue & violet outer aura
-      float falloff = exp(-d * d * 2.8) * edgeMask;
+      // Pass 1: Broad, visible royal-blue & violet outer aura
+      float falloff = exp(-d * d * 2.35) * edgeMask;
       vec3 auraColor = mix(uColorRoyalBlue, uColorViolet, 0.45 + 0.40 * vTone);
-      auraColor = mix(auraColor, uColorMagenta, colorShift * 0.42);
+      auraColor = mix(auraColor, uColorMagenta, colorShift * 0.44);
 
-      passColor = auraColor * (0.68 + combinedPulse * 0.32 + vInteractBoost * 0.35);
-      passAlpha = falloff * endFade * (0.14 + 0.10 * combinedPulse + vInteractBoost * 0.12);
+      passColor = auraColor * (0.72 + combinedPulse * 0.32 + vInteractBoost * 0.35) * strandShimmer;
+      passAlpha = falloff * endFade * tierOpacity * densityBreakup * (0.24 + 0.14 * combinedPulse + vInteractBoost * 0.16);
     } else if (uLayerMode < 1.5) {
-      // Pass 2: Thicker, visible electric-blue, violet & magenta plasma body
-      float falloff = exp(-d * d * 4.2) * edgeMask;
+      // Pass 2: Softer, organic electric-blue, violet & magenta plasma body
+      float falloff = exp(-d * d * 3.2) * edgeMask;
       vec3 bodyColor = mix(uColorElectricBlue, uColorViolet, 0.35 + 0.45 * vTone);
       bodyColor = mix(bodyColor, uColorMagenta, smoothstep(0.45, 0.95, colorShift) * (0.35 + 0.35 * vTone));
 
-      passColor = bodyColor * (0.76 + combinedPulse * 0.45 + vInteractBoost * 0.40);
-      passAlpha = falloff * endFade * (0.28 + 0.22 * combinedPulse + vInteractBoost * 0.22);
+      passColor = bodyColor * (0.76 + combinedPulse * 0.42 + vInteractBoost * 0.40) * strandShimmer;
+      passAlpha = falloff * endFade * tierOpacity * densityBreakup * (0.30 + 0.22 * combinedPulse + vInteractBoost * 0.22);
     } else {
-      // Pass 3: Narrow, bright electric-blue -> cyan inner filament (no white-out)
-      float falloff = exp(-d * d * 6.8) * edgeMask;
-      vec3 filamentColor = mix(uColorElectricBlue, uColorCyan, clamp(0.68 + primaryPulse * 0.32, 0.0, 1.0));
+      // Pass 3: Narrow, bright electric-blue -> cyan inner filament (restrained to avoid cable look)
+      float falloff = exp(-d * d * 7.2) * edgeMask;
+      vec3 filamentColor = mix(uColorElectricBlue, uColorCyan, clamp(0.54 + primaryPulse * 0.34, 0.0, 1.0));
+      filamentColor = mix(filamentColor, uColorViolet, vTone * 0.28);
 
-      passColor = filamentColor * (0.90 + combinedPulse * 0.55 + vInteractBoost * 0.45);
-      passAlpha = falloff * endFade * (0.48 + 0.36 * combinedPulse + vInteractBoost * 0.26);
+      passColor = filamentColor * (0.76 + combinedPulse * 0.44 + vInteractBoost * 0.40) * strandShimmer;
+      passAlpha = falloff * endFade * filamentTierScale * (0.40 + 0.32 * combinedPulse + vInteractBoost * 0.22);
     }
 
     passAlpha = clamp(passAlpha, 0.0, 0.82);

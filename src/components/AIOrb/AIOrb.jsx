@@ -55,7 +55,7 @@ export function AIOrb({
     >
       <Canvas
         dpr={qualityConfig.dpr}
-        camera={{ position: [0, 0, 6.2], fov: 44, near: 0.1, far: 50 }}
+        camera={{ position: [0, 0, 5.65], fov: 46, near: 0.1, far: 50 }}
         gl={{
           antialias: true,
           alpha: true,
