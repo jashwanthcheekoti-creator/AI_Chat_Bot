@@ -1,0 +1,83 @@
+import { AIOrb } from '../AIOrb/AIOrb'
+
+/**
+ * Main conversation region with compact header, centered 3D AI Orb welcome state,
+ * and message list container for active conversations.
+ */
+export function ChatArea({ messages = [], onOpenMenu }) {
+  const hasMessages = messages.length > 0
+
+  return (
+    <section className="flex-1 min-h-0 flex flex-col">
+      {/* Compact ~50px top header */}
+      <header className="h-[50px] shrink-0 px-4 sm:px-6 bg-[#050b19] border-b border-slate-800/50 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            aria-label="Open navigation"
+            className="md:hidden inline-flex items-center justify-center h-8 w-8 rounded-lg border border-slate-800 text-[#8d9bb5] hover:bg-slate-800/60 hover:text-[#f2f6ff] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/50 cursor-pointer"
+          >
+            <svg
+              className="h-4 w-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
+
+          <span className="text-xs sm:text-sm font-medium tracking-wide text-[#f2f6ff]">
+            NEXUS AI
+          </span>
+        </div>
+
+        <span className="text-[11px] text-[#8d9bb5] border border-slate-800/80 bg-[#071225] rounded-full px-2.5 py-0.5">
+          Workspace
+        </span>
+      </header>
+
+      {/* Main content area */}
+      {!hasMessages ? (
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 text-center">
+          {/* Wide borderless stage so outward tendrils flow freely without clipping */}
+          <div className="w-full max-w-[960px] h-[280px] sm:h-[340px] md:h-[400px] max-h-[54vh] shrink-0">
+            <AIOrb quality="high" />
+          </div>
+
+          <div className="mt-2 max-w-md space-y-1">
+            <h1 className="text-2xl sm:text-[29px] font-medium tracking-tight text-[#f2f6ff]">
+              What can I help with?
+            </h1>
+            <p className="text-sm sm:text-base text-[#8d9bb5]">
+              Your intelligent workspace starts here.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-6">
+          <div className="max-w-[595px] mx-auto space-y-3">
+            {messages.map((message, index) => (
+              <div
+                key={message.id ?? index}
+                className={`rounded-xl border px-4 py-3 text-sm ${
+                  message.role === 'user'
+                    ? 'border-[#12d9f5]/30 bg-[#092136]/60 text-[#f2f6ff] ml-8'
+                    : 'border-slate-800/70 bg-[#071225] text-[#f2f6ff] mr-8'
+                }`}
+              >
+                {message.content}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+export default ChatArea

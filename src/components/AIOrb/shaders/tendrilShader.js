@@ -1,0 +1,323 @@
+/**
+ * GLSL Shaders for autonomous, branching 3D plasma tendrils and sparse sparks.
+ * - Continuous autonomous GPU undulation & traveling pulses even when idle.
+ * - Localized cursor bending/ripples + outward click energy wave.
+ */
+
+const tendrilMotionGLSL = /* glsl */ `
+  // Multi-frequency organic plasma flow with 3D helical twist & lateral undulation
+  vec3 computePlasmaFlow(vec3 rootDir, float prog, float seed, float time, float activity) {
+    // Roots stay anchored to orb surface; outer sections flow smoothly
+    float envelope = smoothstep(0.0, 0.68, prog);
+
+    vec3 rDir = normalize(rootDir);
+    vec3 refAxis = abs(rDir.y) > 0.88 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    vec3 axisA = normalize(cross(rDir, refAxis));
+    vec3 axisB = normalize(cross(rDir, axisA));
+
+    // Seed-varied incommensurate speeds & spatial frequencies (no synchronized oscillation)
+    float s1 = fract(seed * 0.731);
+    float s2 = fract(seed * 1.419);
+    float speed = 0.58 + s1 * 0.34 + activity * 0.52;
+
+    float wave1 = sin(prog * (3.2 + s1 * 1.1) - time * speed + seed * 6.2831);
+    float wave2 = cos(prog * (5.7 + s2 * 1.5) - time * (speed * 0.73) + seed * 4.1);
+    float wave3 = sin(prog * (8.9 + s1 * 1.9) + time * (speed * 0.51) + seed * 2.7);
+
+    float latA = wave1 * 0.11 + wave2 * 0.048 + wave3 * 0.018;
+    float latB = cos(prog * (3.6 + s2 * 1.2) - time * (speed * 0.84) + seed * 5.3) * 0.11
+               + sin(prog * (6.4 + s1 * 1.4) - time * (speed * 0.62) + seed * 1.9) * 0.045;
+
+    // Gentle 3D helical twist around the stream's axis
+    float twistAngle = sin(time * (0.32 + s2 * 0.22) + seed * 3.7) * prog * 0.65;
+    float ct = cos(twistAngle);
+    float st = sin(twistAngle);
+    vec3 twistedLateral = axisA * (latA * ct - latB * st)
+                        + axisB * (latA * st + latB * ct);
+
+    // Subtle longitudinal breathing along the stream
+    float surge = sin(prog * 2.6 - time * (speed * 0.9) + seed * 2.1) * 0.028;
+
+    return (twistedLateral + rDir * surge) * envelope;
+  }
+
+  vec3 applyInteractionField(
+    vec3 p,
+    float prog,
+    vec3 rootDir,
+    vec3 cursorDir,
+    float cursorStrength,
+    float cursorActivity,
+    vec3 clickDir,
+    float clickPulse,
+    float clickProgress,
+    float time,
+    out float interactBoost
+  ) {
+    vec3 pDir = normalize(p);
+    vec3 cDir = normalize(cursorDir);
+    vec3 kDir = normalize(clickDir);
+
+    // Localized cursor proximity
+    float localAlign = max(dot(pDir, cDir), 0.0);
+    float rootAlign = max(dot(normalize(rootDir), cDir), 0.0);
+    float cursorMask = pow(mix(rootAlign, localAlign, 0.68), 2.4);
+
+    float travelWave = sin(prog * 8.5 - time * 4.8) * 0.5 + 0.5;
+    float cursorBoost = cursorMask * (cursorStrength * 0.55 + cursorActivity * 0.90 * travelWave);
+
+    // Outward click wave surging along tendrils near the click point
+    float clickAlign = pow(max(dot(normalize(rootDir), kDir), 0.0), 1.8);
+    float waveDist = abs(prog - clickProgress);
+    float clickWave = exp(-waveDist * waveDist * 26.0) * clickPulse * clickAlign;
+
+    interactBoost = cursorBoost + clickWave * 1.35;
+
+    // Smooth localized bend toward cursor
+    vec3 target = cDir * length(p);
+    float bend = cursorMask * cursorStrength * 0.22 * smoothstep(0.06, 0.92, prog);
+    vec3 bent = mix(p, target, bend);
+
+    vec3 perpAxis = normalize(cross(pDir, vec3(0.0, 1.0, 0.07)));
+    vec3 ripple = perpAxis
+                * (sin(prog * 7.5 - time * 4.4) * cursorMask * cursorActivity * 0.095
+                   + clickWave * 0.075)
+                * smoothstep(0.0, 0.55, prog);
+
+    return bent + ripple;
+  }
+`;
+
+export const tendrilVertexShader = /* glsl */ `
+  uniform float uTime;
+  uniform float uWidthScale;
+  uniform vec3 uCursorDir;
+  uniform float uCursorStrength;
+  uniform float uCursorActivity;
+  uniform vec3 uClickDir;
+  uniform float uClickPulse;
+  uniform float uClickProgress;
+
+  attribute vec3 aNextPos;
+  attribute vec3 aRootDir;
+  attribute float aSide;
+  attribute float aProgress;
+  attribute float aSeed;
+  attribute float aWidth;
+  attribute float aTaperPower;
+  attribute float aTier;
+  attribute float aTone;
+
+  varying float vProgress;
+  varying float vSide;
+  varying float vSeed;
+  varying float vTone;
+  varying float vInteractBoost;
+
+  ${tendrilMotionGLSL}
+
+  void main() {
+    vProgress = aProgress;
+    vSide = aSide;
+    vSeed = aSeed;
+    vTone = aTone;
+
+    float tierScale = 1.0 - aTier * 0.12;
+    float disturbance = 0.0;
+    vec3 basePos = position + computePlasmaFlow(aRootDir, aProgress, aSeed, uTime, uCursorActivity) * tierScale;
+    vec3 pos = applyInteractionField(
+      basePos,
+      aProgress,
+      aRootDir,
+      uCursorDir,
+      uCursorStrength,
+      uCursorActivity,
+      uClickDir,
+      uClickPulse,
+      uClickProgress,
+      uTime,
+      disturbance
+    );
+
+    float dummyBoost = 0.0;
+    float nextProg = min(aProgress + 0.022, 1.0);
+    vec3 baseNext = aNextPos + computePlasmaFlow(aRootDir, nextProg, aSeed, uTime, uCursorActivity) * tierScale;
+    vec3 nextPos = applyInteractionField(
+      baseNext,
+      nextProg,
+      aRootDir,
+      uCursorDir,
+      uCursorStrength,
+      uCursorActivity,
+      uClickDir,
+      uClickPulse,
+      uClickProgress,
+      uTime,
+      dummyBoost
+    );
+
+    vInteractBoost = disturbance;
+
+    vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+    vec4 mvNext = modelViewMatrix * vec4(nextPos, 1.0);
+
+    // 3D view-space perpendicular filament extrusion
+    vec3 viewTangent = mvNext.xyz - mvPos.xyz;
+    float tLen = length(viewTangent);
+    viewTangent = tLen > 0.0001 ? viewTangent / tLen : vec3(0.0, 1.0, 0.0);
+
+    vec3 viewDir = normalize(-mvPos.xyz);
+    vec3 sideVec = cross(viewTangent, viewDir);
+    float sLen = length(sideVec);
+    sideVec = sLen > 0.0001 ? sideVec / sLen : vec3(1.0, 0.0, 0.0);
+
+    float taper = 1.0 - pow(smoothstep(0.12, 1.0, aProgress), aTaperPower) * 0.90;
+    float halfWidth = aWidth * uWidthScale * taper * (1.0 + disturbance * 0.24);
+
+    mvPos.xyz += sideVec * (aSide * halfWidth);
+
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+export const tendrilFragmentShader = /* glsl */ `
+  uniform float uTime;
+  uniform float uLayerMode;
+  uniform float uCursorActivity;
+  uniform vec3 uColorRoyalBlue;
+  uniform vec3 uColorElectricBlue;
+  uniform vec3 uColorCyan;
+  uniform vec3 uColorViolet;
+  uniform vec3 uColorMagenta;
+
+  varying float vProgress;
+  varying float vSide;
+  varying float vSeed;
+  varying float vTone;
+  varying float vInteractBoost;
+
+  void main() {
+    float d = abs(vSide);
+    float edgeMask = 1.0 - smoothstep(0.60, 1.0, d);
+
+    float rootFade = smoothstep(0.0, 0.06, vProgress);
+    float tipFade = 1.0 - smoothstep(0.64, 1.0, vProgress);
+    float endFade = rootFade * tipFade;
+
+    // Independent traveling energy pulses per tendril
+    float speed1 = 0.30 + fract(vSeed * 2.3) * 0.24 + uCursorActivity * 0.24;
+    float phase1 = fract(vProgress * 0.95 - uTime * speed1 + vSeed * 4.7);
+    float p1 = (phase1 - 0.5) * 2.4;
+    float primaryPulse = exp(-(p1 * p1));
+
+    float speed2 = speed1 * 1.42 + 0.10;
+    float phase2 = fract(vProgress * 1.4 - uTime * speed2 + vSeed * 8.1);
+    float p2 = (phase2 - 0.5) * 3.4;
+    float secondaryPulse = exp(-(p2 * p2)) * 0.55;
+
+    float combinedPulse = clamp(primaryPulse + secondaryPulse, 0.0, 1.15);
+    float colorShift = 0.5 + 0.5 * sin(vSeed * 5.3 + vProgress * 4.2 - uTime * 0.35);
+
+    vec3 passColor = vec3(0.0);
+    float passAlpha = 0.0;
+
+    if (uLayerMode < 0.5) {
+      // Pass 1: Broad, soft royal-blue & violet outer aura
+      float falloff = exp(-d * d * 2.8) * edgeMask;
+      vec3 auraColor = mix(uColorRoyalBlue, uColorViolet, 0.45 + 0.40 * vTone);
+      auraColor = mix(auraColor, uColorMagenta, colorShift * 0.42);
+
+      passColor = auraColor * (0.68 + combinedPulse * 0.32 + vInteractBoost * 0.35);
+      passAlpha = falloff * endFade * (0.14 + 0.10 * combinedPulse + vInteractBoost * 0.12);
+    } else if (uLayerMode < 1.5) {
+      // Pass 2: Thicker, visible electric-blue, violet & magenta plasma body
+      float falloff = exp(-d * d * 4.2) * edgeMask;
+      vec3 bodyColor = mix(uColorElectricBlue, uColorViolet, 0.35 + 0.45 * vTone);
+      bodyColor = mix(bodyColor, uColorMagenta, smoothstep(0.45, 0.95, colorShift) * (0.35 + 0.35 * vTone));
+
+      passColor = bodyColor * (0.76 + combinedPulse * 0.45 + vInteractBoost * 0.40);
+      passAlpha = falloff * endFade * (0.28 + 0.22 * combinedPulse + vInteractBoost * 0.22);
+    } else {
+      // Pass 3: Narrow, bright electric-blue -> cyan inner filament (no white-out)
+      float falloff = exp(-d * d * 6.8) * edgeMask;
+      vec3 filamentColor = mix(uColorElectricBlue, uColorCyan, clamp(0.68 + primaryPulse * 0.32, 0.0, 1.0));
+
+      passColor = filamentColor * (0.90 + combinedPulse * 0.55 + vInteractBoost * 0.45);
+      passAlpha = falloff * endFade * (0.48 + 0.36 * combinedPulse + vInteractBoost * 0.26);
+    }
+
+    passAlpha = clamp(passAlpha, 0.0, 0.82);
+    if (passAlpha < 0.003) discard;
+
+    gl_FragColor = vec4(passColor, passAlpha);
+  }
+`;
+
+export const tendrilParticleVertexShader = /* glsl */ `
+  uniform float uTime;
+  uniform float uPixelRatio;
+  uniform vec3 uCursorDir;
+  uniform float uCursorStrength;
+  uniform float uCursorActivity;
+  uniform vec3 uClickDir;
+  uniform float uClickPulse;
+  uniform float uClickProgress;
+
+  attribute vec3 aRootDir;
+  attribute float aProgress;
+  attribute float aSeed;
+  attribute float aSize;
+  attribute float aTone;
+
+  varying float vAlpha;
+  varying float vTone;
+
+  ${tendrilMotionGLSL}
+
+  void main() {
+    float interactBoost = 0.0;
+    vec3 basePos = position + computePlasmaFlow(aRootDir, aProgress, aSeed, uTime, uCursorActivity);
+    vec3 pos = applyInteractionField(
+      basePos,
+      aProgress,
+      aRootDir,
+      uCursorDir,
+      uCursorStrength,
+      uCursorActivity,
+      uClickDir,
+      uClickPulse,
+      uClickProgress,
+      uTime,
+      interactBoost
+    );
+
+    float fade = smoothstep(0.06, 0.20, aProgress) * (1.0 - smoothstep(0.68, 1.0, aProgress));
+    float twinkle = 0.48 + 0.52 * sin(uTime * 1.9 + aSeed * 19.0 + aProgress * 8.0);
+
+    vAlpha = fade * twinkle * (0.36 + interactBoost * 0.45);
+    vTone = aTone;
+
+    vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+    gl_PointSize = aSize * uPixelRatio * (10.0 / -mvPos.z);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+export const tendrilParticleFragmentShader = /* glsl */ `
+  uniform vec3 uColorCyan;
+  uniform vec3 uColorMagenta;
+
+  varying float vAlpha;
+  varying float vTone;
+
+  void main() {
+    vec2 uv = gl_PointCoord - vec2(0.5);
+    float dist = length(uv);
+    if (dist > 0.5) discard;
+
+    float glow = exp(-dist * dist * 16.0);
+    vec3 color = mix(uColorCyan, uColorMagenta, vTone * 0.65);
+
+    gl_FragColor = vec4(color * 0.95, glow * vAlpha);
+  }
+`;
