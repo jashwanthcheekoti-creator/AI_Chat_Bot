@@ -61,6 +61,7 @@ function EnergyRibbonLayer({ config, segmentsU, segmentsV, interactionRef }) {
   const meshUniforms = useMemo(
     () => ({
       uTime: { value: 0 },
+      uActivityIntensity: { value: 1.0 },
       uSeed: { value: config.seed },
       uRadius: { value: config.radius },
       uFlare: { value: config.flare },
@@ -106,8 +107,12 @@ function EnergyRibbonLayer({ config, segmentsU, segmentsV, interactionRef }) {
 
   useFrame((_, delta) => {
     const ir = interactionRef?.current
+    const speed = ir?.activitySpeed ?? 1.0
+    const intensity = ir?.activityIntensity ?? 1.0
+
     if (meshMatRef.current) {
-      meshMatRef.current.uniforms.uTime.value += delta
+      meshMatRef.current.uniforms.uTime.value += delta * speed
+      meshMatRef.current.uniforms.uActivityIntensity.value = intensity
       if (ir) {
         meshMatRef.current.uniforms.uCursorDir.value.copy(ir.cursorDir)
         meshMatRef.current.uniforms.uCursorStrength.value = ir.cursorStrength
@@ -116,7 +121,7 @@ function EnergyRibbonLayer({ config, segmentsU, segmentsV, interactionRef }) {
       }
     }
     if (dotsMatRef.current) {
-      dotsMatRef.current.uniforms.uTime.value += delta
+      dotsMatRef.current.uniforms.uTime.value += delta * speed
       dotsMatRef.current.uniforms.uPixelRatio.value = Math.min(
         gl.getPixelRatio(),
         2,

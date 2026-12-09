@@ -7,14 +7,21 @@ import { AmbientParticles } from './AmbientParticles'
 import { EnergyRibbons } from './EnergyRibbons'
 import { EnergyTendrils } from './EnergyTendrils'
 
+const ACTIVITY_TARGETS = {
+  idle: { speed: 1.0, intensity: 1.0, breath: 0.0 },
+  thinking: { speed: 1.35, intensity: 1.15, breath: 0.015 },
+  responding: { speed: 1.65, intensity: 1.3, breath: 0.038 },
+}
+
 /**
  * Coordinates all 3D layers of the AI Orb inside the R3F Canvas,
- * computing shared 3D pointer & click interaction state once per frame.
+ * computing shared 3D pointer, click, and activity-state values once per frame.
  */
 export function OrbScene({
   qualityConfig,
   isPointerActiveRef,
   clickTriggerRef,
+  activityStateRef,
 }) {
   const groupRef = useRef(null)
   const cursorOffsetRef = useRef({ x: 0, y: 0 })
@@ -27,6 +34,9 @@ export function OrbScene({
     clickDir: new THREE.Vector3(0, 0, 1),
     clickPulse: 0,
     clickProgress: 0,
+    activitySpeed: 1.0,
+    activityIntensity: 1.0,
+    activityBreath: 0.0,
     prevPointerX: 0,
     prevPointerY: 0,
     hasPrevPointer: false,
@@ -120,6 +130,17 @@ export function OrbScene({
     } else {
       ir.clickPulse = 0
     }
+
+    // 4. Smoothly damped activity state (idle / thinking / responding)
+    const stateKey = activityStateRef?.current ?? 'idle'
+    const targets = ACTIVITY_TARGETS[stateKey] ?? ACTIVITY_TARGETS.idle
+    const actDamp = 1 - Math.exp(-3.2 * dt)
+    ir.activitySpeed += (targets.speed - ir.activitySpeed) * actDamp
+    ir.activityIntensity += (targets.intensity - ir.activityIntensity) * actDamp
+    ir.activityBreath += (targets.breath - ir.activityBreath) * actDamp
+
+    const scaleBreath = 1.0 + Math.sin(t * 2.4) * ir.activityBreath
+    groupRef.current.scale.setScalar(scaleBreath)
   })
 
   const tendrilCount =

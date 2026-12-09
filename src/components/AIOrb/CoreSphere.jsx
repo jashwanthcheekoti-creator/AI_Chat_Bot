@@ -19,6 +19,7 @@ export function CoreSphere({ radius = 1.42, segments = 64, interactionRef }) {
   const innerUniforms = useMemo(
     () => ({
       uTime: { value: 0 },
+      uActivityIntensity: { value: 1.0 },
       uCursorDir: { value: new THREE.Vector3(0, 0, 1) },
       uCursorStrength: { value: 0 },
       uDeepNavy: { value: new THREE.Color('#03081a') },
@@ -33,6 +34,7 @@ export function CoreSphere({ radius = 1.42, segments = 64, interactionRef }) {
   const outerUniforms = useMemo(
     () => ({
       uTime: { value: 0 },
+      uActivityIntensity: { value: 1.0 },
       uCursorDir: { value: new THREE.Vector3(0, 0, 1) },
       uCursorStrength: { value: 0 },
       uClickDir: { value: new THREE.Vector3(0, 0, 1) },
@@ -49,9 +51,12 @@ export function CoreSphere({ radius = 1.42, segments = 64, interactionRef }) {
 
   useFrame((_, delta) => {
     const ir = interactionRef?.current
+    const speed = ir?.activitySpeed ?? 1.0
+    const intensity = ir?.activityIntensity ?? 1.0
 
     if (innerMatRef.current) {
-      innerMatRef.current.uniforms.uTime.value += delta
+      innerMatRef.current.uniforms.uTime.value += delta * speed
+      innerMatRef.current.uniforms.uActivityIntensity.value = intensity
       if (ir) {
         innerMatRef.current.uniforms.uCursorDir.value.copy(ir.cursorDir)
         innerMatRef.current.uniforms.uCursorStrength.value = ir.cursorStrength
@@ -59,7 +64,8 @@ export function CoreSphere({ radius = 1.42, segments = 64, interactionRef }) {
     }
 
     if (outerMatRef.current) {
-      outerMatRef.current.uniforms.uTime.value += delta
+      outerMatRef.current.uniforms.uTime.value += delta * speed
+      outerMatRef.current.uniforms.uActivityIntensity.value = intensity
       if (ir) {
         outerMatRef.current.uniforms.uCursorDir.value.copy(ir.cursorDir)
         outerMatRef.current.uniforms.uCursorStrength.value = ir.cursorStrength

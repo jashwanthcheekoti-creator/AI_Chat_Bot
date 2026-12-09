@@ -12,6 +12,7 @@ function App() {
   const [messages, setMessages] = useState([])
   const [activeChat, setActiveChat] = useState(null)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
+  const [orbActivity, setOrbActivity] = useState('idle')
 
   const handleSendMessage = (content) => {
     setMessages((prev) => [
@@ -39,6 +40,8 @@ function App() {
         <ChatArea
           messages={messages}
           onOpenMenu={() => setIsMobileMenuOpen(true)}
+          activityState={orbActivity}
+          onChangeActivityState={setOrbActivity}
         />
         <MessageInput onSend={handleSendMessage} />
       </main>

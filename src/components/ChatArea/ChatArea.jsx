@@ -1,14 +1,21 @@
 import { AIOrb } from '../AIOrb/AIOrb'
 
+const DEV_STATES = ['idle', 'thinking', 'responding']
+
 /**
  * Main conversation region with compact header, centered 3D AI Orb welcome state,
  * and message list container for active conversations.
  */
-export function ChatArea({ messages = [], onOpenMenu }) {
+export function ChatArea({
+  messages = [],
+  onOpenMenu,
+  activityState = 'idle',
+  onChangeActivityState,
+}) {
   const hasMessages = messages.length > 0
 
   return (
-    <section className="flex-1 min-h-0 flex flex-col">
+    <section className="relative flex-1 min-h-0 flex flex-col">
       {/* Compact ~50px top header */}
       <header className="h-[50px] shrink-0 px-4 sm:px-6 bg-[#050b19] border-b border-slate-800/50 flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -41,12 +48,35 @@ export function ChatArea({ messages = [], onOpenMenu }) {
         </span>
       </header>
 
+      {/* Temporary development-only activity state test controls */}
+      {import.meta.env.DEV && !hasMessages && onChangeActivityState && (
+        <div className="absolute top-[62px] right-4 z-20 flex items-center gap-1 rounded-lg border border-slate-800/80 bg-[#050d20]/90 p-1 backdrop-blur-sm">
+          {DEV_STATES.map((state) => {
+            const active = activityState === state
+            return (
+              <button
+                key={state}
+                type="button"
+                onClick={() => onChangeActivityState(state)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium capitalize transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#12d9f5]/20 text-[#12d9f5] border border-[#12d9f5]/40'
+                    : 'text-[#8d9bb5] hover:text-[#f2f6ff] hover:bg-slate-800/50 border border-transparent'
+                }`}
+              >
+                {state}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
       {/* Main content area */}
       {!hasMessages ? (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 pt-0 pb-3 text-center">
           {/* Wide borderless stage (~620px desktop) for ~367px sphere + unclipped vertical tendrils */}
           <div className="w-full max-w-[1060px] h-[300px] sm:h-[440px] md:h-[620px] max-h-[72vh] shrink-0">
-            <AIOrb quality="high" />
+            <AIOrb quality="high" activityState={activityState} />
           </div>
 
           <div className="mt-0.5 max-w-md space-y-1">

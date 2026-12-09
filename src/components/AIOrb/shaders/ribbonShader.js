@@ -81,6 +81,7 @@ export const ribbonMeshVertexShader = /* glsl */ `
 
 export const ribbonMeshFragmentShader = /* glsl */ `
   uniform float uTime;
+  uniform float uActivityIntensity;
   uniform float uSeed;
   uniform vec3 uColorDeep;
   uniform vec3 uColorAccent;
@@ -106,10 +107,10 @@ export const ribbonMeshFragmentShader = /* glsl */ `
     vec3 basePlasma = mix(uColorDeep, uColorAccent, accentWave * 0.72);
     vec3 color = mix(basePlasma, uColorBright, clamp(coreLine * (0.65 + 0.35 * brightArc) + vCrest * 0.35 + vInteractGlow * 0.45, 0.0, 1.0));
 
-    float alpha = (edgeFade * 0.11 + coreLine * (0.20 + 0.22 * brightArc)) * (0.68 + 0.32 * vPulse + vInteractGlow * 0.45);
-    alpha = clamp(alpha, 0.0, 0.68);
+    float alpha = (edgeFade * 0.11 + coreLine * (0.20 + 0.22 * brightArc)) * (0.68 + 0.32 * vPulse + vInteractGlow * 0.45) * mix(1.0, uActivityIntensity, 0.35);
+    alpha = clamp(alpha, 0.0, 0.74);
 
-    gl_FragColor = vec4(color * (0.82 + coreLine * 0.65 * brightArc + vInteractGlow * 0.5), alpha);
+    gl_FragColor = vec4(color * (0.82 + coreLine * 0.65 * brightArc + vInteractGlow * 0.5) * mix(1.0, uActivityIntensity, 0.65), alpha);
   }
 `;
 

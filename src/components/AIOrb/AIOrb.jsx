@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing'
 import { OrbScene } from './OrbScene'
@@ -9,16 +9,23 @@ import { QUALITY_PRESETS } from './qualityPresets'
  *
  * Props:
  * - quality: 'low' | 'medium' | 'high' (default: 'high')
+ * - activityState: 'idle' | 'thinking' | 'responding' (default: 'idle')
  * - particleCount: optional number to override the preset shell particle count
  * - className: optional Tailwind/CSS classes for sizing & positioning
  */
 export function AIOrb({
   quality = 'high',
+  activityState = 'idle',
   particleCount,
   className = 'w-full h-full',
 }) {
   const isPointerActiveRef = useRef(false)
   const clickTriggerRef = useRef(false)
+  const activityStateRef = useRef(activityState)
+
+  useEffect(() => {
+    activityStateRef.current = activityState
+  }, [activityState])
 
   const handlePointerEnter = (event) => {
     if (event.pointerType !== 'touch') {
@@ -66,6 +73,7 @@ export function AIOrb({
           qualityConfig={qualityConfig}
           isPointerActiveRef={isPointerActiveRef}
           clickTriggerRef={clickTriggerRef}
+          activityStateRef={activityStateRef}
         />
 
         <EffectComposer multisampling={qualityConfig.multisampling}>

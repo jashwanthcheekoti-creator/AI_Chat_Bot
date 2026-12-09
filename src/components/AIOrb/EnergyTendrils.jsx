@@ -12,6 +12,7 @@ import {
 function createPassUniforms(widthScale, layerMode) {
   return {
     uTime: { value: 0 },
+    uActivityIntensity: { value: 1.0 },
     uWidthScale: { value: widthScale },
     uLayerMode: { value: layerMode },
     uCursorDir: { value: new THREE.Vector3(0, 0, 1) },
@@ -67,13 +68,16 @@ export function EnergyTendrils({ tendrilCount = 7, interactionRef }) {
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05)
     const ir = interactionRef?.current
+    const speed = ir?.activitySpeed ?? 1.0
+    const intensity = ir?.activityIntensity ?? 1.0
 
     const passRefs = [auraMatRef, bodyMatRef, filamentMatRef]
     for (let i = 0; i < passRefs.length; i++) {
       const mat = passRefs[i].current
       if (!mat) continue
       const u = mat.uniforms
-      u.uTime.value += dt
+      u.uTime.value += dt * speed
+      u.uActivityIntensity.value = intensity
       if (ir) {
         u.uCursorDir.value.copy(ir.cursorDir)
         u.uCursorStrength.value = ir.cursorStrength
@@ -86,7 +90,7 @@ export function EnergyTendrils({ tendrilCount = 7, interactionRef }) {
 
     if (particleMatRef.current) {
       const pu = particleMatRef.current.uniforms
-      pu.uTime.value += dt
+      pu.uTime.value += dt * speed
       pu.uPixelRatio.value = Math.min(gl.getPixelRatio(), 2)
       if (ir) {
         pu.uCursorDir.value.copy(ir.cursorDir)

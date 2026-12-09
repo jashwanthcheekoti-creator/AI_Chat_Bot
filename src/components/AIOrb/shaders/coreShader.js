@@ -81,6 +81,7 @@ export const coreVertexShader = /* glsl */ `
 
 export const coreInnerFragmentShader = /* glsl */ `
   uniform float uTime;
+  uniform float uActivityIntensity;
   uniform vec3 uDeepNavy;
   uniform vec3 uRoyalBlue;
   uniform vec3 uViolet;
@@ -118,16 +119,20 @@ export const coreInnerFragmentShader = /* glsl */ `
     float cyanPocket = smoothstep(0.68, 0.92, plasma);
     color += uCyanHighlight * cyanPocket * 0.55;
 
+    // Subtle rhythmic pulse when thinking/responding
+    float activityPulse = 1.0 + (uActivityIntensity - 1.0) * (0.65 + 0.35 * sin(uTime * 2.8));
+
     // Fade softly toward the edges of the inner volume
     float softEdge = smoothstep(0.0, 0.55, ndotv);
-    float alpha = clamp((0.28 + plasma * 0.32) * (0.45 + 0.55 * softEdge), 0.18, 0.68);
+    float alpha = clamp((0.28 + plasma * 0.32) * (0.45 + 0.55 * softEdge) * mix(1.0, uActivityIntensity, 0.45), 0.18, 0.74);
 
-    gl_FragColor = vec4(color, alpha);
+    gl_FragColor = vec4(color * activityPulse, alpha);
   }
 `;
 
 export const coreFragmentShader = /* glsl */ `
   uniform float uTime;
+  uniform float uActivityIntensity;
   uniform vec3 uCursorDir;
   uniform float uCursorStrength;
   uniform vec3 uClickDir;
@@ -191,6 +196,6 @@ export const coreFragmentShader = /* glsl */ `
     // Keep center translucent so the inner plasma volume shows through with 3D depth
     float alpha = clamp(0.08 + current * 0.13 + fresnel * 0.56 + clickRing * 0.35, 0.06, 0.84);
 
-    gl_FragColor = vec4(color, alpha);
+    gl_FragColor = vec4(color * mix(1.0, uActivityIntensity, 0.55), alpha);
   }
 `;

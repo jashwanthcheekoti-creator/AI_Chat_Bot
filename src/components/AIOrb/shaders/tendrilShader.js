@@ -194,6 +194,7 @@ export const tendrilVertexShader = /* glsl */ `
 
 export const tendrilFragmentShader = /* glsl */ `
   uniform float uTime;
+  uniform float uActivityIntensity;
   uniform float uLayerMode;
   uniform float uCursorActivity;
   uniform vec3 uColorRoyalBlue;
@@ -275,10 +276,10 @@ export const tendrilFragmentShader = /* glsl */ `
       passAlpha = falloff * endFade * filamentTierScale * (0.40 + 0.32 * combinedPulse + vInteractBoost * 0.22);
     }
 
-    passAlpha = clamp(passAlpha, 0.0, 0.82);
+    passAlpha = clamp(passAlpha * mix(1.0, uActivityIntensity, 0.35), 0.0, 0.85);
     if (passAlpha < 0.003) discard;
 
-    gl_FragColor = vec4(passColor, passAlpha);
+    gl_FragColor = vec4(passColor * mix(1.0, uActivityIntensity, 0.65), passAlpha);
   }
 `;
 
