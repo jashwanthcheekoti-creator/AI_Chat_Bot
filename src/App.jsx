@@ -1,10 +1,11 @@
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { ChatArea } from './components/ChatArea/ChatArea'
 import { MessageInput } from './components/MessageInput/MessageInput'
-import { generateMockResponse } from './utils/mockResponses'
 import './App.css'
 
+const CHAT_API_URL = 'http://localhost:8000/chat'
 const CONVERSATIONS_STORAGE_KEY = 'nexus-ai-conversations'
 const ACTIVE_CHAT_STORAGE_KEY = 'nexus-ai-active-chat'
 
@@ -89,9 +90,14 @@ function App() {
   const [orbActivity, setOrbActivity] = useState('idle')
 
   const timersRef = useRef({ thinkTimeout: null, streamInterval: null })
+  const abortControllerRef = useRef(null)
   const conversationIdRef = useRef(0)
 
   const clearPendingTimers = useCallback(() => {
+    if (abortControllerRef.current !== null) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
     if (timersRef.current.thinkTimeout !== null) {
       clearTimeout(timersRef.current.thinkTimeout)
       timersRef.current.thinkTimeout = null
@@ -146,7 +152,7 @@ function App() {
     conversations.find((conv) => conv.id === activeChatId) ?? null
   const messages = activeConversation ? activeConversation.messages : []
 
-  const handleSendMessage = (rawContent) => {
+  const handleSendMessage = async (rawContent) => {
     const content = rawContent.trim()
     if (!content || orbActivity !== 'idle') return
 
@@ -154,7 +160,28 @@ function App() {
     const currentConvId = conversationIdRef.current
     const now = Date.now()
     const userMessage = { id: now, role: 'user', content }
-    const fullReply = generateMockResponse(content)
+
+    // Prepare the complete conversation history for the backend.
+    // React state updates are scheduled, so combine the existing history
+    // with the new user message before updating the conversation state.
+    const previousMessages = activeConversation?.messages ?? []
+
+    const requestMessages = [
+      ...previousMessages,
+      userMessage,
+    ]
+
+    // Send only role and content. Message IDs are frontend-only.
+    const apiMessages = requestMessages
+      .filter(
+        (msg) =>
+          typeof msg.content === 'string' &&
+          msg.content.trim() !== '',
+      )
+      .map(({ role, content: messageContent }) => ({
+        role,
+        content: messageContent,
+      }))
 
     let targetChatId = activeChatId
     if (targetChatId === null) {
@@ -179,10 +206,40 @@ function App() {
 
     setOrbActivity('thinking')
 
-    timersRef.current.thinkTimeout = setTimeout(() => {
-      timersRef.current.thinkTimeout = null
-      if (conversationIdRef.current !== currentConvId) return
+    const controller = new AbortController()
+    abortControllerRef.current = controller
 
+    try {
+      const response = await fetch(CHAT_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: apiMessages,
+        }),
+        signal: controller.signal,
+      })
+
+      if (!response.ok) {
+        throw new Error(`Request failed with status ${response.status}`)
+      }
+
+      const data = await response.json()
+      if (typeof data?.reply !== 'string' || data.reply.trim() === '') {
+        throw new Error('Backend returned an empty or invalid reply.')
+      }
+
+      if (
+        conversationIdRef.current !== currentConvId ||
+        controller.signal.aborted
+      ) {
+        return
+      }
+
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
+
+      const fullReply = data.reply
       const assistantId = Date.now() + 1
       setOrbActivity('responding')
       setConversations((prev) =>
@@ -229,7 +286,42 @@ function App() {
           setOrbActivity('idle')
         }
       }, 32)
-    }, 750)
+    } catch (error) {
+      if (error?.name === 'AbortError' || controller.signal.aborted) {
+        return
+      }
+      if (conversationIdRef.current !== currentConvId) {
+        return
+      }
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
+
+      const errorId = Date.now() + 1
+      const errorMessage =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Unable to reach the backend server.'
+
+      setConversations((prev) =>
+        prev.map((conv) =>
+          conv.id === targetChatId
+            ? {
+                ...conv,
+                messages: [
+                  ...conv.messages,
+                  {
+                    id: errorId,
+                    role: 'assistant',
+                    content: `Error: ${errorMessage}`,
+                  },
+                ],
+              }
+            : conv,
+        ),
+      )
+      setOrbActivity('idle')
+    }
   }
 
   const handleSelectChat = (chatId) => {
