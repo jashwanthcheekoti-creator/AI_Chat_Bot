@@ -1,6 +1,7 @@
+import { API_ENDPOINTS } from './config'
 import { supabase } from './supabase'
 
-const MEDIA_API_URL = 'http://localhost:8000/media'
+const MEDIA_API_URL = API_ENDPOINTS.media
 
 export const ALLOWED_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp']
 export const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp']

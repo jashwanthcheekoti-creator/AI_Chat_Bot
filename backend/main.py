@@ -5,6 +5,7 @@ import os
 import threading
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -64,6 +65,7 @@ from media_store import (
     list_media_assets,
     validate_media_uuid,
 )
+from rate_limit import enforce_rate_limit
 from tools import ToolExecutor, create_default_registry
 from memory_service import (
     create_user_memory,
@@ -150,14 +152,83 @@ count_tokens = create_gemini_token_counter(
 
 logging.basicConfig(level=logging.INFO)
 
+
+def _parse_cors_origins(raw_value: str | None) -> list[str]:
+    """
+    Parse and strictly validate comma-separated CORS origins from CORS_ALLOW_ORIGINS.
+    Accepts only valid http/https origins (optional trailing slash normalized).
+    Rejects wildcards, wildcard subdomains, paths, credentials, queries, fragments,
+    missing/invalid hostnames, and invalid ports.
+    """
+    raw = (raw_value or "http://localhost:5173").strip()
+    origins: list[str] = []
+    for part in raw.split(","):
+        origin = part.strip()
+        if not origin:
+            continue
+        if "*" in origin:
+            raise RuntimeError("CORS_ALLOW_ORIGINS must not contain wildcards.")
+        parsed = urlsplit(origin)
+        if parsed.scheme not in ("http", "https"):
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': scheme must be http or https."
+            )
+        if parsed.username is not None or parsed.password is not None:
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': credentials are not allowed."
+            )
+        if parsed.query or parsed.fragment:
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': query strings and fragments are not allowed."
+            )
+        if parsed.path not in ("", "/"):
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': paths are not allowed."
+            )
+        hostname = parsed.hostname
+        if not hostname or any(ch.isspace() for ch in hostname):
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': missing or invalid hostname."
+            )
+        try:
+            port = parsed.port
+        except ValueError as err:
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': invalid port."
+            ) from err
+        if port is not None and not (1 <= port <= 65535):
+            raise RuntimeError(
+                f"Invalid CORS origin '{origin}': port out of range."
+            )
+        netloc = f"[{hostname}]" if ":" in hostname else hostname
+        normalized = f"{parsed.scheme}://{netloc}" + (f":{port}" if port is not None else "")
+        if normalized not in origins:
+            origins.append(normalized)
+    if not origins:
+        raise RuntimeError("CORS_ALLOW_ORIGINS must specify at least one valid origin.")
+    return origins
+
+
+CORS_ALLOW_ORIGINS = _parse_cors_origins(os.getenv("CORS_ALLOW_ORIGINS"))
+
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=CORS_ALLOW_ORIGINS,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
+
+
+# Process liveness check only (no Gemini calls, DB queries, or secrets).
+# Add a separate /ready endpoint later if external dependency probes are needed.
+@app.get("/health")
+def health_check():
+    return {
+        "status": "ok",
+        "service": "nexus-ai-backend",
+    }
 
 logging.info("NEXUS AI backend initialized.")
 logging.info("Gemini model: %s", GEMINI_MODEL)
@@ -677,6 +748,7 @@ async def upload_document(
     conversation_id: str | None = Form(default=None),
     user: dict = Depends(require_authenticated_user),
 ):
+    enforce_rate_limit(rule_name="document_upload", user=user)
     parsed_conv_id = _parse_optional_conversation_id(conversation_id)
 
     try:
@@ -853,6 +925,7 @@ async def upload_media(
     conversation_id: str | None = Form(default=None),
     user: dict = Depends(require_authenticated_user),
 ):
+    enforce_rate_limit(rule_name="media_upload", user=user)
     parsed_conv_id = _parse_optional_conversation_id(conversation_id)
 
     try:
@@ -1074,6 +1147,7 @@ async def transcribe_audio(
     file: UploadFile = File(...),
     user: dict = Depends(require_authenticated_user),
 ):
+    enforce_rate_limit(rule_name="audio_transcribe", user=user)
     del user  # Auth verified via Depends(require_authenticated_user); never logged.
     chunks_buffer = bytearray()
     try:
@@ -1151,6 +1225,7 @@ def receive_message(
     background_tasks: BackgroundTasks,
     user: dict = Depends(require_authenticated_user),
 ):
+    enforce_rate_limit(rule_name="chat", user=user)
     validated_media_ids = _validate_media_ids(request.media_ids)
     image_parts = (
         _load_turn_image_parts(
@@ -1234,6 +1309,7 @@ async def stream_message(
     background_tasks: BackgroundTasks,
     user: dict = Depends(require_authenticated_user),
 ):
+    enforce_rate_limit(rule_name="chat", user=user)
     validated_media_ids = _validate_media_ids(request.media_ids)
     cancel_event = threading.Event()
     image_parts: list[types.Part] = []

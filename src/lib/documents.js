@@ -1,6 +1,7 @@
+import { API_ENDPOINTS } from './config'
 import { supabase } from './supabase'
 
-const DOCUMENTS_API_URL = 'http://localhost:8000/documents'
+const DOCUMENTS_API_URL = API_ENDPOINTS.documents
 
 export const ALLOWED_DOCUMENT_EXTENSIONS = ['.pdf', '.txt', '.md', '.csv', '.json']
 export const ALLOWED_DOCUMENT_ACCEPT = '.pdf,.txt,.md,.csv,.json'

@@ -9,6 +9,7 @@ import { DocumentsModal } from './components/Documents/DocumentsModal'
 import { useMediaAttachments } from './hooks/useMediaAttachments'
 import { useSpeechSynthesis } from './hooks/useSpeechSynthesis'
 import { useVoiceRecorder } from './hooks/useVoiceRecorder'
+import { API_ENDPOINTS } from './lib/config'
 import { supabase } from './lib/supabase'
 import { uploadDocument, validateClientDocument } from './lib/documents'
 import {
@@ -24,7 +25,7 @@ import {
 } from './lib/database'
 import './App.css'
 
-const CHAT_API_URL = 'http://localhost:8000/chat/stream'
+const CHAT_API_URL = API_ENDPOINTS.chatStream
 const CONVERSATIONS_STORAGE_KEY = 'nexus-ai-conversations'
 const ACTIVE_CHAT_STORAGE_KEY = 'nexus-ai-active-chat'
 const NEW_CHAT_ATTACHMENT_KEY = '__new__'

@@ -1,6 +1,7 @@
+import { API_ENDPOINTS } from './config'
 import { supabase } from './supabase'
 
-const TRANSCRIBE_API_URL = 'http://localhost:8000/audio/transcribe'
+const TRANSCRIBE_API_URL = API_ENDPOINTS.audioTranscribe
 
 export const MAX_RECORDING_SECONDS = 120
 

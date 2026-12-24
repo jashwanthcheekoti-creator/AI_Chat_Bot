@@ -16,6 +16,7 @@ import document_store
 import main
 from auth import require_authenticated_user
 from document_service import MAX_PDF_BYTES, MAX_TEXT_BYTES
+from rate_limit import rate_limiter
 
 FAKE_USER = {
     "id": "11111111-1111-1111-1111-111111111111",
@@ -143,6 +144,7 @@ def test_valid_uploads_all_formats():
 
 
 def test_validation_rejections():
+    rate_limiter.reset()
     # Invalid extension
     _expect_http(
         lambda: main.upload_document(
@@ -253,6 +255,7 @@ def test_list_get_delete_success():
 
 
 def test_partial_chunk_failure_and_compensating_cleanup():
+    rate_limiter.reset()
     created = _fake_doc_row("notes.txt", ".txt", "text/plain", 30, status="processing", chunks=0)
     # 1) Chunk insert fails, cleanup succeeds
     with (

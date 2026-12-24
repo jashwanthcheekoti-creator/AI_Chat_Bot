@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
+import { API_ENDPOINTS } from '../../lib/config'
 import { supabase } from '../../lib/supabase'
 
-const MEMORY_API_URL = 'http://localhost:8000/memories'
+const MEMORY_API_URL = API_ENDPOINTS.memories
 const CATEGORIES = ['general', 'preference', 'fact', 'project', 'goal']
 
 async function getAuthHeaders() {
