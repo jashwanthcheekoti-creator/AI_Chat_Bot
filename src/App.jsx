@@ -6,6 +6,7 @@ import { MessageInput } from './components/MessageInput/MessageInput'
 import { AuthScreen } from './components/Auth/AuthScreen'
 import { MemoryModal } from './components/Memory/MemoryModal'
 import { DocumentsModal } from './components/Documents/DocumentsModal'
+import { useMediaAttachments } from './hooks/useMediaAttachments'
 import { supabase } from './lib/supabase'
 import { uploadDocument, validateClientDocument } from './lib/documents'
 import {
@@ -15,6 +16,7 @@ import {
   fetchUserConversations,
   insertMessage,
   invalidateSummaryIfNeeded,
+  linkMessageMedia,
   renameConversation,
   updateMessageContent,
 } from './lib/database'
@@ -158,6 +160,7 @@ function App() {
   const [dbError, setDbError] = useState('')
   const [conversations, setConversations] = useState([])
   const [activeChatId, setActiveChatId] = useState(null)
+  const mediaAttachments = useMediaAttachments(activeChatId)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [isMemoryOpen, setIsMemoryOpen] = useState(false)
   const [isDocumentsOpen, setIsDocumentsOpen] = useState(false)
@@ -317,6 +320,7 @@ function App() {
     replaceAssistantId = null,
     persistedAssistantId = null,
     documentIds = null,
+    mediaIds = null,
   }) => {
     setOrbActivity('thinking')
 
@@ -353,6 +357,9 @@ function App() {
       }
       if (Array.isArray(documentIds) && documentIds.length > 0) {
         requestBody.document_ids = documentIds
+      }
+      if (Array.isArray(mediaIds) && mediaIds.length > 0) {
+        requestBody.media_ids = mediaIds
       }
 
       const response = await fetch(CHAT_API_URL, {
@@ -889,16 +896,19 @@ function App() {
 
   const handleSendMessage = async (rawContent) => {
     const content = rawContent.trim()
-    if (!content || orbActivity !== 'idle') return
+    const pendingImages = mediaAttachments.getPendingForChat(activeChatId)
+    if ((!content && pendingImages.length === 0) || orbActivity !== 'idle' || mediaAttachments.isUploading) return
 
     clearPendingTimers()
     const currentConvId = conversationIdRef.current
     const now = Date.now()
+    const attachedMediaIds = pendingImages.map((img) => img.id)
     const userMessage = {
       id: now,
       role: 'user',
       content,
       createdAt: new Date(now).toISOString(),
+      ...(pendingImages.length > 0 ? { media: pendingImages } : {}),
     }
 
     const previousMessages = (activeConversation?.messages ?? []).filter(
@@ -906,8 +916,9 @@ function App() {
     )
     const apiMessages = [...previousMessages, userMessage]
       .filter(
-        (msg) =>
-          typeof msg.content === 'string' && msg.content.trim() !== '',
+        (msg, idx, arr) =>
+          (typeof msg.content === 'string' && msg.content.trim() !== '') ||
+          (idx === arr.length - 1 && attachedMediaIds.length > 0),
       )
       .map(({ id, role, content: messageContent }) => {
         const numId = Number(id)
@@ -927,7 +938,7 @@ function App() {
     setUploadError('')
 
     if (targetChatId === null) {
-      const newTitle = deriveConversationTitle(content)
+      const newTitle = deriveConversationTitle(content || pendingImages[0]?.filename || 'Image analysis')
       try {
         const created = await createConversation(userId, newTitle)
         targetChatId = created.id
@@ -976,10 +987,28 @@ function App() {
       )
     }
 
+    // Clear pending image chips for this chat now that the message is queued
+    // (keep preview object URLs alive because they are displayed inside the message bubble)
+    if (pendingImages.length > 0) {
+      mediaAttachments.clearPendingForChat(activeChatId, { revokePreviews: false })
+    }
+
     if (dbConversationId) {
-      insertMessage(dbConversationId, 'user', content)
-        .then((saved) => {
+      const persistContent = content || ''
+      insertMessage(dbConversationId, 'user', persistContent)
+        .then(async (saved) => {
           if (!saved) return
+          if (attachedMediaIds.length > 0 && userId) {
+            try {
+              await linkMessageMedia(userId, saved.id, attachedMediaIds)
+            } catch (linkErr) {
+              setDbError(
+                linkErr instanceof Error && linkErr.message
+                  ? linkErr.message
+                  : 'Unable to link attached images to message.',
+              )
+            }
+          }
           setConversations((prev) =>
             prev.map((conv) =>
               conv.id === targetChatId
@@ -1014,6 +1043,7 @@ function App() {
       apiMessages,
       currentConvId,
       documentIds: attachedDocumentIds.length > 0 ? attachedDocumentIds : null,
+      mediaIds: attachedMediaIds.length > 0 ? attachedMediaIds : null,
     })
   }
 
@@ -1026,15 +1056,20 @@ function App() {
     if (targetIndex === -1) return
 
     const targetMessage = activeConversation.messages[targetIndex]
-    const contextMessages = activeConversation.messages
+    const rawContextMessages = activeConversation.messages
       .slice(0, targetIndex)
-      .filter(
-        (msg) =>
-          !msg.isError &&
-          !msg.stopped &&
-          typeof msg.content === 'string' &&
-          msg.content.trim() !== '',
-      )
+      .filter((msg) => !msg.isError && !msg.stopped)
+
+    const lastUserInContext = rawContextMessages[rawContextMessages.length - 1]
+    const regenMediaIds = Array.isArray(lastUserInContext?.media)
+      ? lastUserInContext.media.map((m) => m.id).filter(Boolean)
+      : []
+
+    const contextMessages = rawContextMessages.filter(
+      (msg, idx, arr) =>
+        (typeof msg.content === 'string' && msg.content.trim() !== '') ||
+        (idx === arr.length - 1 && regenMediaIds.length > 0),
+    )
 
     if (
       contextMessages.length === 0 ||
@@ -1087,6 +1122,7 @@ function App() {
       currentConvId,
       replaceAssistantId: assistantMessageId,
       persistedAssistantId: hasPersistedAssistantId ? targetMessage.id : null,
+      mediaIds: regenMediaIds.length > 0 ? regenMediaIds : null,
     })
   }
 
@@ -1136,13 +1172,18 @@ function App() {
       ),
     )
 
+    const editedTargetMsg = truncatedHistory[truncatedHistory.length - 1]
+    const editMediaIds = Array.isArray(editedTargetMsg?.media)
+      ? editedTargetMsg.media.map((m) => m.id).filter(Boolean)
+      : []
+
     const apiMessages = truncatedHistory
       .filter(
-        (msg) =>
+        (msg, idx, arr) =>
           !msg.isError &&
           !msg.stopped &&
-          typeof msg.content === 'string' &&
-          msg.content.trim() !== '',
+          ((typeof msg.content === 'string' && msg.content.trim() !== '') ||
+            (idx === arr.length - 1 && editMediaIds.length > 0)),
       )
       .map(({ role, content: msgContent }) => ({ role, content: msgContent }))
 
@@ -1151,6 +1192,7 @@ function App() {
       dbConversationId: targetChatId,
       apiMessages,
       currentConvId,
+      mediaIds: editMediaIds.length > 0 ? editMediaIds : null,
     })
   }
 
@@ -1338,6 +1380,7 @@ function App() {
     setAttachmentsByChat({})
     setUploadingFiles([])
     setUploadError('')
+    mediaAttachments.clearAll()
     setDbError('')
     await supabase.auth.signOut()
   }
@@ -1431,6 +1474,14 @@ function App() {
           onUploadFiles={handleUploadFiles}
           onRemoveAttachment={handleRemoveAttachment}
           onDismissUploadError={() => setUploadError('')}
+          imageAttachments={mediaAttachments.currentImages}
+          uploadingImages={mediaAttachments.currentUploading}
+          imageUploadError={mediaAttachments.currentError}
+          onUploadImages={(files) =>
+            mediaAttachments.uploadImages(files, { conversationId: activeChatId })
+          }
+          onRemoveImage={(mediaId) => mediaAttachments.removeImage(mediaId, activeChatId)}
+          onDismissImageError={() => mediaAttachments.dismissError(activeChatId)}
         />
       </main>
 

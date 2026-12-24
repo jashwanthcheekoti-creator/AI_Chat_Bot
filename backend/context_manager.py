@@ -46,6 +46,7 @@ def select_recent_context_with_dropped(
     current_message: dict,
     input_budget_tokens: int,
     count_tokens: Callable[[list[dict]], int],
+    extra_current_tokens: int = 0,
 ) -> tuple[list[dict], list[list[dict]], int]:
     """
     Select the largest recent sequence of complete turns that fits within
@@ -75,8 +76,10 @@ def select_recent_context_with_dropped(
     current = current_message.copy()
     turns = group_complete_turns(previous_messages)
 
-    # Fast check: if current message is clearly huge or there's no history, count it once
-    current_tokens = count_tokens([current])
+    # Reserve conservative non-text tokens (e.g. current-turn images) BEFORE
+    # selecting older text turns so current-turn media is never silently dropped.
+    reserved_extra = max(0, int(extra_current_tokens))
+    current_tokens = count_tokens([current]) + reserved_extra
     if current_tokens > input_budget_tokens:
         raise ValueError(
             "Current message exceeds the available input-token budget."
@@ -86,7 +89,7 @@ def select_recent_context_with_dropped(
         return [current], [], current_tokens
 
     # Pick largest suffix that fits using local estimation (zero API calls)
-    used_est = estimate_text_tokens(current["content"])
+    used_est = estimate_text_tokens(current["content"]) + reserved_extra
     candidate_count = 0
     for turn in reversed(turns):
         turn_est = estimate_messages_tokens(turn)
@@ -104,7 +107,7 @@ def select_recent_context_with_dropped(
         candidate_messages = [
             msg for turn in selected_turns for msg in turn
         ] + [current]
-        exact_tokens = count_tokens(candidate_messages)
+        exact_tokens = count_tokens(candidate_messages) + reserved_extra
         if exact_tokens <= input_budget_tokens:
             dropped = turns[:-best_count]
             return candidate_messages, dropped, exact_tokens

@@ -4,6 +4,7 @@ import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 import { AIOrb } from '../AIOrb/AIOrb'
 import { CodeBlock } from './CodeBlock'
+import { MessageImages } from './MessageImages'
 
 const DEV_STATES = ['idle', 'thinking', 'responding']
 
@@ -517,7 +518,12 @@ export function ChatArea({
                             </div>
                           </div>
                         ) : isUser ? (
-                          message.content
+                          <>
+                            <MessageImages media={message.media} />
+                            {message.content && (
+                              <span>{message.content}</span>
+                            )}
+                          </>
                         ) : (
                           <>
                             {Array.isArray(message.toolEvents) &&

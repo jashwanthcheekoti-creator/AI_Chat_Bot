@@ -40,6 +40,35 @@ export async function fetchUserConversations(userId) {
   }
 
   const messagesByConv = new Map()
+  const messageIds = (messageRows ?? []).map((m) => m.id).filter(Boolean)
+  const mediaByMessageId = new Map()
+
+  if (messageIds.length > 0) {
+    const { data: linkRows } = await supabase
+      .from('message_media')
+      .select('message_id, media_id, sort_order, media_assets(id, filename, mime_type, size_bytes, width, height, status)')
+      .in('message_id', messageIds)
+      .order('sort_order', { ascending: true })
+
+    for (const row of linkRows ?? []) {
+      const asset = row.media_assets
+      if (!asset?.id) continue
+      const mKey = String(row.message_id)
+      if (!mediaByMessageId.has(mKey)) {
+        mediaByMessageId.set(mKey, [])
+      }
+      mediaByMessageId.get(mKey).push({
+        id: asset.id,
+        filename: asset.filename,
+        mime_type: asset.mime_type,
+        size_bytes: asset.size_bytes,
+        width: asset.width,
+        height: asset.height,
+        status: asset.status,
+      })
+    }
+  }
+
   for (const msg of messageRows ?? []) {
     if (msg.role !== 'user' && msg.role !== 'assistant') continue
     if (typeof msg.content !== 'string') continue
@@ -47,11 +76,13 @@ export async function fetchUserConversations(userId) {
     if (!messagesByConv.has(key)) {
       messagesByConv.set(key, [])
     }
+    const attachedMedia = mediaByMessageId.get(String(msg.id))
     messagesByConv.get(key).push({
       id: msg.id,
       role: msg.role,
       content: msg.content,
       createdAt: msg.created_at || null,
+      ...(attachedMedia && attachedMedia.length > 0 ? { media: attachedMedia } : {}),
     })
   }
 
@@ -139,6 +170,28 @@ export async function deleteConversation(userId, conversationId) {
 
   if (!data || data.length === 0) {
     throw new Error('Conversation not found or permission denied.')
+  }
+}
+
+/**
+ * Persist ordered message_media associations linking a user message to owned media_assets.
+ */
+export async function linkMessageMedia(userId, messageId, mediaIds) {
+  const numericMsgId = toNumericId(messageId)
+  if (numericMsgId === null || !userId || !Array.isArray(mediaIds) || mediaIds.length === 0) {
+    return
+  }
+
+  const rows = mediaIds.map((mediaId, idx) => ({
+    message_id: numericMsgId,
+    media_id: mediaId,
+    user_id: userId,
+    sort_order: idx,
+  }))
+
+  const { error } = await supabase.from('message_media').insert(rows)
+  if (error) {
+    throw new Error(error.message || 'Failed to associate images with message.')
   }
 }
 

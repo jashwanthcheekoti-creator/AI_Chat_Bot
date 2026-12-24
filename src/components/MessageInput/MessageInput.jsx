@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { ALLOWED_DOCUMENT_ACCEPT } from '../../lib/documents'
+import { ALLOWED_IMAGE_ACCEPT } from '../../lib/media'
 
 /**
  * Bottom message composer (~595px wide, ~46px tall on desktop).
@@ -17,13 +18,21 @@ export function MessageInput({
   onUploadFiles,
   onRemoveAttachment,
   onDismissUploadError,
+  imageAttachments = [],
+  uploadingImages = [],
+  imageUploadError = '',
+  onUploadImages,
+  onRemoveImage,
+  onDismissImageError,
 }) {
   const [internalText, setInternalText] = useState('')
   const fileInputRef = useRef(null)
+  const imageInputRef = useRef(null)
 
   const isControlled = value !== undefined
   const text = isControlled ? value : internalText
-  const isUploading = uploadingFiles.length > 0
+  const isUploading = uploadingFiles.length > 0 || uploadingImages.length > 0
+  const canSend = !disabled && !isGenerating && !isUploading && (Boolean(text.trim()) || imageAttachments.length > 0)
 
   const handleChange = (event) => {
     const nextValue = event.target.value
@@ -41,8 +50,16 @@ export function MessageInput({
     }
   }
 
+  const handleImageChange = (event) => {
+    const selected = Array.from(event.target.files || [])
+    event.target.value = ''
+    if (selected.length > 0) {
+      onUploadImages?.(selected)
+    }
+  }
+
   const submitMessage = () => {
-    if (disabled || isGenerating || isUploading || !text.trim()) return
+    if (!canSend) return
     onSend?.(text.trim())
     if (!isControlled) {
       setInternalText('')
@@ -61,10 +78,37 @@ export function MessageInput({
     }
   }
 
+  const hasAttachmentsBanner =
+    uploadError ||
+    imageUploadError ||
+    attachments.length > 0 ||
+    uploadingFiles.length > 0 ||
+    imageAttachments.length > 0 ||
+    uploadingImages.length > 0
+
   return (
     <div className="shrink-0 w-full px-4 sm:px-6 pb-5 pt-1">
-      {(uploadError || attachments.length > 0 || uploadingFiles.length > 0) && (
+      {hasAttachmentsBanner && (
         <div className="max-w-[595px] w-full mx-auto mb-2 space-y-1.5">
+          {imageUploadError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/35 px-3 py-1.5 text-[11px] text-rose-200"
+            >
+              <span className="truncate">{imageUploadError}</span>
+              {onDismissImageError && (
+                <button
+                  type="button"
+                  onClick={onDismissImageError}
+                  aria-label="Dismiss image upload error"
+                  className="shrink-0 text-rose-200/80 hover:text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          )}
+
           {uploadError && (
             <div
               role="alert"
@@ -81,6 +125,55 @@ export function MessageInput({
                   ✕
                 </button>
               )}
+            </div>
+          )}
+
+          {(imageAttachments.length > 0 || uploadingImages.length > 0) && (
+            <div className="flex flex-wrap gap-2">
+              {imageAttachments.map((img) => (
+                <div
+                  key={img.id}
+                  className="relative h-14 w-14 overflow-hidden rounded-lg border border-[#12d9f5]/40 bg-[#050d20]"
+                  title={img.filename}
+                >
+                  {img.previewUrl && (
+                    <img
+                      src={img.previewUrl}
+                      alt={img.filename}
+                      className="h-full w-full object-cover"
+                    />
+                  )}
+                  {onRemoveImage && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveImage(img.id)}
+                      aria-label={`Remove ${img.filename}`}
+                      className="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-black/75 text-[9px] text-slate-200 hover:text-white flex items-center justify-center cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              ))}
+
+              {uploadingImages.map((item) => (
+                <div
+                  key={item.tempId}
+                  className="relative h-14 w-14 overflow-hidden rounded-lg border border-slate-700/70 bg-[#071225]"
+                  title={`Uploading ${item.name}...`}
+                >
+                  {item.previewUrl && (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.name}
+                      className="h-full w-full object-cover opacity-40"
+                    />
+                  )}
+                  <span className="absolute inset-0 flex items-center justify-center">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#12d9f5] animate-pulse" />
+                  </span>
+                </div>
+              ))}
             </div>
           )}
 
@@ -173,6 +266,43 @@ export function MessageInput({
           </>
         )}
 
+        {onUploadImages && (
+          <>
+            <input
+              ref={imageInputRef}
+              type="file"
+              multiple
+              accept={ALLOWED_IMAGE_ACCEPT}
+              onChange={handleImageChange}
+              className="hidden"
+              aria-label="Attach images"
+            />
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={disabled || isUploading}
+              aria-label="Attach image"
+              title="Attach JPEG, PNG, or WEBP image (max 4, 5 MB each)"
+              className="shrink-0 h-8 w-8 rounded-lg text-[#8d9bb5] hover:text-[#12d9f5] hover:bg-slate-800/55 flex items-center justify-center transition-colors disabled:opacity-40 cursor-pointer"
+            >
+              <svg
+                className="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                <circle cx="9" cy="9" r="2" />
+                <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+              </svg>
+            </button>
+          </>
+        )}
+
         <textarea
           rows={1}
           value={text}
@@ -204,7 +334,7 @@ export function MessageInput({
         ) : (
           <button
             type="submit"
-            disabled={disabled || isUploading || !text.trim()}
+            disabled={!canSend}
             aria-label="Send message"
             className="shrink-0 h-8 w-8 rounded-lg bg-[#0d2a42] border border-[#12d9f5]/35 text-[#12d9f5] flex items-center justify-center transition-colors hover:bg-[#123856] hover:border-[#12d9f5]/65 focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/50 disabled:opacity-40 cursor-pointer"
           >

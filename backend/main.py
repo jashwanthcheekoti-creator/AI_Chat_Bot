@@ -14,7 +14,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from agent_loop import run_agent_stream
+from agent_loop import IMAGE_PART_TOKEN_ESTIMATE, run_agent_stream
 from auth import require_authenticated_user
 from context_assembly import assemble_system_instruction
 from context_manager import select_recent_context_with_dropped
@@ -39,6 +39,25 @@ from document_store import (
     validate_document_uuid,
 )
 from gemini_tokenizer import create_gemini_token_counter
+from media.images import ImageValidationError, process_image_bytes
+from media_service import (
+    ALLOWED_IMAGE_EXTENSIONS,
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES_PER_MESSAGE,
+    MediaPartialDeleteError,
+    orchestrate_image_upload,
+    orchestrate_media_delete,
+    sanitize_media_filename,
+)
+from media_store import (
+    SIGNED_URL_EXPIRES_SECONDS,
+    MediaStoreError,
+    create_signed_media_url,
+    download_storage_object,
+    get_media_asset,
+    list_media_assets,
+    validate_media_uuid,
+)
 from tools import ToolExecutor, create_default_registry
 from memory_service import (
     create_user_memory,
@@ -148,7 +167,7 @@ logging.info("Output budget: %s", MAX_OUTPUT_TOKENS)
 class ChatMessage(BaseModel):
     id: int | None = None
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1)
+    content: str = ""
 
 
 class ChatRequest(BaseModel):
@@ -158,6 +177,7 @@ class ChatRequest(BaseModel):
     use_memory: bool = True
     use_retrieval: bool = True
     document_ids: list[str] | None = Field(default=None, max_length=10)
+    media_ids: list[str] | None = Field(default=None, max_length=MAX_IMAGES_PER_MESSAGE)
 
 
 class MemoryCreateRequest(BaseModel):
@@ -174,20 +194,139 @@ class MemoryUpdateRequest(BaseModel):
 # 7. Helpers
 # --------------------------------------------------
 
-def build_gemini_contents(messages: list[dict]):
+DEFAULT_IMAGE_ONLY_PROMPT = (
+    "Analyze the attached image(s) and answer the user's question."
+)
+
+
+def _validate_media_ids(raw_ids: list[str] | None) -> list[str]:
+    if not raw_ids:
+        return []
+    if len(raw_ids) > MAX_IMAGES_PER_MESSAGE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A maximum of {MAX_IMAGES_PER_MESSAGE} images can be attached per message.",
+        )
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_id in raw_ids:
+        try:
+            safe_id = validate_media_uuid(raw_id)
+        except ValueError as err:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid media ID in media_ids.",
+            ) from err
+        if safe_id not in seen:
+            seen.add(safe_id)
+            deduped.append(safe_id)
+    return deduped
+
+
+def _load_turn_image_parts(
+    *,
+    media_ids: list[str],
+    user_token: str,
+    conversation_id: int | None,
+    is_cancelled=None,
+) -> list[types.Part]:
+    """
+    Retrieve, authorize, process, and convert up to 4 owned images into
+    metadata-stripped Gemini Part.from_bytes objects using the caller JWT.
+    Never exposes Storage paths or signed URLs to Gemini or the client.
+    """
+    image_parts: list[types.Part] = []
+
+    for media_id in media_ids:
+        if is_cancelled and is_cancelled():
+            return []
+
+        try:
+            asset = get_media_asset(user_token=user_token, media_id=media_id)
+        except LookupError as err:
+            raise HTTPException(status_code=404, detail="Media asset not found.") from err
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+        except MediaStoreError as err:
+            raise HTTPException(status_code=502, detail=str(err)) from err
+
+        if is_cancelled and is_cancelled():
+            return []
+
+        if asset.get("kind") != "image":
+            raise HTTPException(status_code=400, detail="Only image media assets are supported.")
+        if asset.get("status") != "ready":
+            raise HTTPException(status_code=400, detail="Media asset is not ready for use.")
+
+        asset_conv_id = asset.get("conversation_id")
+        if asset_conv_id is not None and (
+            conversation_id is None or int(asset_conv_id) != int(conversation_id)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Attached image belongs to a different conversation.",
+            )
+
+        storage_path = asset.get("storage_path")
+        if not isinstance(storage_path, str) or not storage_path.strip():
+            raise HTTPException(status_code=502, detail="Media record is missing its storage path.")
+
+        try:
+            raw_bytes = download_storage_object(
+                user_token=user_token,
+                storage_path=storage_path,
+            )
+        except LookupError as err:
+            raise HTTPException(status_code=404, detail="Media asset not found.") from err
+        except MediaStoreError as err:
+            raise HTTPException(status_code=502, detail=str(err)) from err
+
+        if is_cancelled and is_cancelled():
+            return []
+
+        try:
+            processed = process_image_bytes(
+                raw_bytes,
+                declared_mime_type=asset.get("mime_type"),
+            )
+        except ImageValidationError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+
+        if is_cancelled and is_cancelled():
+            return []
+
+        image_parts.append(
+            types.Part.from_bytes(
+                data=processed.processed_bytes,
+                mime_type=processed.output_mime_type,
+            )
+        )
+
+    return image_parts
+
+
+def build_gemini_contents(
+    messages: list[dict],
+    image_parts: list[types.Part] | None = None,
+):
     gemini_contents = []
-    for message in messages:
+    last_idx = len(messages) - 1
+    for idx, message in enumerate(messages):
         gemini_role = "model" if message["role"] == "assistant" else "user"
+        parts = [types.Part.from_text(text=message["content"])]
+        if image_parts and idx == last_idx and gemini_role == "user":
+            # Attach metadata-stripped image Parts to the final user Content only
+            parts = [*image_parts, *parts]
         gemini_contents.append(
             types.Content(
                 role=gemini_role,
-                parts=[types.Part.from_text(text=message["content"])],
+                parts=parts,
             )
         )
     return gemini_contents
 
 
-def _prepare_context(request: ChatRequest, user: dict):
+def _prepare_context(request: ChatRequest, user: dict, image_part_count: int = 0):
     """
     Shared Phase 9A–9D context preparation pipeline:
       1. Validate messages.
@@ -207,17 +346,27 @@ def _prepare_context(request: ChatRequest, user: dict):
         for message in request.messages
     ]
 
-    if any(not message["content"] for message in messages):
-        raise HTTPException(
-            status_code=400,
-            detail="Messages cannot contain empty content.",
-        )
-
     if messages[-1]["role"] != "user":
         raise HTTPException(
             status_code=400,
             detail="The last message must be from the user.",
         )
+
+    # Older messages must always be non-empty. Final user message may be empty
+    # only when at least one valid image is attached.
+    if any(not message["content"] for message in messages[:-1]):
+        raise HTTPException(
+            status_code=400,
+            detail="Messages cannot contain empty content.",
+        )
+    if not messages[-1]["content"]:
+        if image_part_count > 0:
+            messages[-1]["content"] = DEFAULT_IMAGE_ONLY_PROMPT
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Messages cannot contain empty content.",
+            )
 
     previous_messages = messages[:-1]
     current_message = messages[-1]
@@ -318,6 +467,7 @@ def _prepare_context(request: ChatRequest, user: dict):
         memories=relevant_memories,
         summary=summary_text,
         retrieved_excerpts=retrieved_excerpts,
+        has_images=image_part_count > 0,
     )
 
     # Use the real Gemini token counter for the COMPLETE assembled system instruction
@@ -339,12 +489,14 @@ def _prepare_context(request: ChatRequest, user: dict):
             exclude_names=exclude_tools
         )
         effective_input_budget = max(512, INPUT_TOKEN_BUDGET - active_decl_tokens)
+        reserved_image_tokens = max(0, int(image_part_count)) * IMAGE_PART_TOKEN_ESTIMATE
         selected_context, dropped_turns, selected_tokens = (
             select_recent_context_with_dropped(
                 previous_messages=previous_messages,
                 current_message=current_message,
                 input_budget_tokens=effective_input_budget,
                 count_tokens=effective_count_tokens,
+                extra_current_tokens=reserved_image_tokens,
             )
         )
 
@@ -670,6 +822,176 @@ def remove_document(
 
 
 # --------------------------------------------------
+# 8c. Media Management Endpoints (Phase 11A.2)
+# --------------------------------------------------
+
+def _safe_media_metadata(asset: dict) -> dict:
+    """Return safe public metadata (omits internal storage_path)."""
+    return {
+        "id": asset.get("id"),
+        "conversation_id": asset.get("conversation_id"),
+        "kind": asset.get("kind"),
+        "filename": asset.get("filename"),
+        "mime_type": asset.get("mime_type"),
+        "size_bytes": asset.get("size_bytes"),
+        "width": asset.get("width"),
+        "height": asset.get("height"),
+        "status": asset.get("status"),
+        "created_at": asset.get("created_at"),
+    }
+
+
+@app.post("/media/upload", status_code=201)
+async def upload_media(
+    file: UploadFile = File(...),
+    conversation_id: str | None = Form(default=None),
+    user: dict = Depends(require_authenticated_user),
+):
+    parsed_conv_id = _parse_optional_conversation_id(conversation_id)
+
+    try:
+        safe_name = sanitize_media_filename(file.filename or "")
+    except ImageValidationError as err:
+        await file.close()
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    ext = os.path.splitext(safe_name)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        await file.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image file type. Allowed formats: JPEG, PNG, WEBP.",
+        )
+
+    limit_mb = MAX_IMAGE_BYTES // (1024 * 1024)
+    chunks_buffer = bytearray()
+
+    try:
+        while True:
+            piece = await file.read(UPLOAD_READ_CHUNK_BYTES)
+            if not piece:
+                break
+            chunks_buffer.extend(piece)
+            if len(chunks_buffer) > MAX_IMAGE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Image exceeds the maximum allowed size ({limit_mb} MB).",
+                )
+    finally:
+        await file.close()
+
+    if not chunks_buffer:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty.")
+
+    try:
+        asset = await asyncio.to_thread(
+            orchestrate_image_upload,
+            user_token=user["token"],
+            user_id=user["id"],
+            filename=safe_name,
+            content_type=file.content_type,
+            data=bytes(chunks_buffer),
+            conversation_id=parsed_conv_id,
+        )
+    except (ImageValidationError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except MediaStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+    return {"media": _safe_media_metadata(asset)}
+
+
+@app.get("/media")
+def get_media_list(
+    conversation_id: int | None = Query(default=None, gt=0),
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        assets = list_media_assets(
+            user_token=user["token"],
+            conversation_id=conversation_id,
+            limit=100,
+        )
+        return {"media": [_safe_media_metadata(a) for a in assets]}
+    except MediaStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.get("/media/{media_id}")
+def get_media_metadata(
+    media_id: str,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        safe_id = validate_media_uuid(media_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    try:
+        asset = get_media_asset(user_token=user["token"], media_id=safe_id)
+        return {"media": _safe_media_metadata(asset)}
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except MediaStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.get("/media/{media_id}/url")
+def get_media_signed_url(
+    media_id: str,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        safe_id = validate_media_uuid(media_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    try:
+        asset = get_media_asset(user_token=user["token"], media_id=safe_id)
+        storage_path = asset.get("storage_path")
+        if not isinstance(storage_path, str) or not storage_path.strip():
+            raise MediaStoreError("Media record is missing its storage path.")
+        signed = create_signed_media_url(
+            user_token=user["token"],
+            storage_path=storage_path,
+            expires_in=SIGNED_URL_EXPIRES_SECONDS,
+        )
+        return {
+            "id": safe_id,
+            "signed_url": signed["signed_url"],
+            "expires_in": signed["expires_in"],
+        }
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except MediaStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.delete("/media/{media_id}")
+def remove_media(
+    media_id: str,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        safe_id = validate_media_uuid(media_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    try:
+        deleted_id = orchestrate_media_delete(
+            user_token=user["token"],
+            media_id=safe_id,
+        )
+        return {"status": "deleted", "id": deleted_id}
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except MediaPartialDeleteError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+    except MediaStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+# --------------------------------------------------
 # 9. Chat endpoint with token-aware context
 # --------------------------------------------------
 
@@ -679,10 +1001,23 @@ def receive_message(
     background_tasks: BackgroundTasks,
     user: dict = Depends(require_authenticated_user),
 ):
-    ctx = _prepare_context(request, user)
+    validated_media_ids = _validate_media_ids(request.media_ids)
+    image_parts = (
+        _load_turn_image_parts(
+            media_ids=validated_media_ids,
+            user_token=user["token"],
+            conversation_id=request.conversation_id,
+        )
+        if validated_media_ids
+        else []
+    )
+    ctx = _prepare_context(request, user, image_part_count=len(image_parts))
 
     try:
-        gemini_contents = build_gemini_contents(ctx["selected_context"])
+        gemini_contents = build_gemini_contents(
+            ctx["selected_context"],
+            image_parts=image_parts,
+        )
         reply_chunks = []
         error_msg = None
 
@@ -749,9 +1084,30 @@ async def stream_message(
     background_tasks: BackgroundTasks,
     user: dict = Depends(require_authenticated_user),
 ):
-    ctx = _prepare_context(request, user)
-    gemini_contents = build_gemini_contents(ctx["selected_context"])
+    validated_media_ids = _validate_media_ids(request.media_ids)
     cancel_event = threading.Event()
+    image_parts: list[types.Part] = []
+
+    if validated_media_ids:
+        if await raw_request.is_disconnected():
+            cancel_event.set()
+            return StreamingResponse(iter(()), media_type="text/event-stream")
+        image_parts = await asyncio.to_thread(
+            _load_turn_image_parts,
+            media_ids=validated_media_ids,
+            user_token=user["token"],
+            conversation_id=request.conversation_id,
+            is_cancelled=cancel_event.is_set,
+        )
+        if await raw_request.is_disconnected() or cancel_event.is_set():
+            cancel_event.set()
+            return StreamingResponse(iter(()), media_type="text/event-stream")
+
+    ctx = _prepare_context(request, user, image_part_count=len(image_parts))
+    gemini_contents = build_gemini_contents(
+        ctx["selected_context"],
+        image_parts=image_parts,
+    )
 
     def create_event(event_type, payload):
         return f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
