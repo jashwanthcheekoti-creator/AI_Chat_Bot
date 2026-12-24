@@ -7,6 +7,105 @@ import { CodeBlock } from './CodeBlock'
 
 const DEV_STATES = ['idle', 'thinking', 'responding']
 
+function formatMessageTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  if (isToday) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+  return date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function CopyResponseButton({ text }) {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopy = async () => {
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        timerRef.current = null
+      }, 1800)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label={copied ? 'Copied response' : 'Copy response'}
+      title={copied ? 'Copied!' : 'Copy'}
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+        copied
+          ? 'text-[#12d9f5] bg-[#092136]/80 border border-[#12d9f5]/35'
+          : 'text-[#8d9bb5] hover:text-[#f2f6ff] hover:bg-slate-800/60 border border-transparent'
+      }`}
+    >
+      {copied ? (
+        <>
+          <svg
+            className="h-3 w-3"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M20 6 9 17l-5-5" />
+          </svg>
+          <span>Copied!</span>
+        </>
+      ) : (
+        <>
+          <svg
+            className="h-3 w-3"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+          </svg>
+          <span>Copy</span>
+        </>
+      )}
+    </button>
+  )
+}
+
 const MARKDOWN_COMPONENTS = {
   h1: ({ children }) => (
     <h1 className="text-lg font-semibold text-[#f2f6ff] mt-4 mb-2 first:mt-0">
@@ -106,11 +205,36 @@ export function ChatArea({
   onOpenMenu,
   activityState = 'idle',
   onChangeActivityState,
+  onRegenerate,
+  onEditMessage,
+  onRetry,
 }) {
   const [disableBloom, setDisableBloom] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [editingMessageId, setEditingMessageId] = useState(null)
+  const [editDraft, setEditDraft] = useState('')
   const messagesEndRef = useRef(null)
   const hasMessages = messages.length > 0
+  const isGenerating = activityState !== 'idle'
+
+  const startEditMessage = (message) => {
+    if (isGenerating) return
+    setEditingMessageId(message.id)
+    setEditDraft(message.content)
+  }
+
+  const cancelEditMessage = () => {
+    setEditingMessageId(null)
+    setEditDraft('')
+  }
+
+  const commitEditMessage = (messageId) => {
+    const trimmed = editDraft.trim()
+    if (!trimmed) return
+    setEditingMessageId(null)
+    setEditDraft('')
+    onEditMessage?.(messageId, trimmed)
+  }
 
   useEffect(() => {
     if (!hasMessages) return
@@ -324,28 +448,293 @@ export function ChatArea({
 
             <div className="w-full flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pt-1 pb-4">
               <div className="max-w-[595px] mx-auto space-y-3">
-                {messages.map((message, index) => (
-                  <div
-                    key={message.id ?? index}
-                    className={`rounded-xl border px-4 py-3 text-sm leading-relaxed ${
-                      message.role === 'user'
-                        ? 'border-[#12d9f5]/30 bg-[#092136]/60 text-[#f2f6ff] ml-8 whitespace-pre-wrap'
-                        : 'border-slate-800/70 bg-[#071225] text-[#f2f6ff] mr-8'
-                    }`}
-                  >
-                    {message.role === 'user' ? (
-                      message.content
-                    ) : (
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        rehypePlugins={[rehypeHighlight]}
-                        components={MARKDOWN_COMPONENTS}
+                {messages.map((message, index) => {
+                  const isUser = message.role === 'user'
+                  const isEditing = isUser && editingMessageId === message.id
+                  const isErrorMsg =
+                    !isUser &&
+                    (message.isError ||
+                      (typeof message.content === 'string' &&
+                        message.content.startsWith('Error: ')))
+                  const timestamp = formatMessageTime(message.createdAt)
+
+                  return (
+                    <div
+                      key={message.id ?? index}
+                      className={`group flex flex-col ${
+                        isUser ? 'items-end ml-8' : 'items-start mr-8'
+                      }`}
+                    >
+                      <div
+                        className={`w-full rounded-xl border px-4 py-3 text-sm leading-relaxed ${
+                          isUser
+                            ? 'border-[#12d9f5]/30 bg-[#092136]/60 text-[#f2f6ff] whitespace-pre-wrap'
+                            : isErrorMsg
+                              ? 'border-rose-500/40 bg-rose-950/30 text-rose-200'
+                              : 'border-slate-800/70 bg-[#071225] text-[#f2f6ff]'
+                        }`}
                       >
-                        {message.content}
-                      </ReactMarkdown>
-                    )}
-                  </div>
-                ))}
+                        {isEditing ? (
+                          <div className="flex flex-col gap-2">
+                            <textarea
+                              rows={Math.min(
+                                6,
+                                Math.max(2, editDraft.split('\n').length),
+                              )}
+                              autoFocus
+                              value={editDraft}
+                              onChange={(event) =>
+                                setEditDraft(event.target.value)
+                              }
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' && !event.shiftKey) {
+                                  event.preventDefault()
+                                  commitEditMessage(message.id)
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault()
+                                  cancelEditMessage()
+                                }
+                              }}
+                              aria-label="Edit message"
+                              className="w-full resize-none rounded-lg border border-[#12d9f5]/45 bg-[#050d20] px-3 py-2 text-sm text-[#f2f6ff] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/50"
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={cancelEditMessage}
+                                className="rounded-md border border-slate-700/70 px-2.5 py-1 text-[11px] text-[#8d9bb5] hover:text-[#f2f6ff] hover:bg-slate-800/60 transition-colors cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!editDraft.trim()}
+                                onClick={() => commitEditMessage(message.id)}
+                                className="rounded-md border border-[#12d9f5]/45 bg-[#092136] px-2.5 py-1 text-[11px] font-medium text-[#d8f7ff] hover:border-[#12d9f5]/75 hover:bg-[#0d2c47] disabled:opacity-40 transition-colors cursor-pointer"
+                              >
+                                Save & Send
+                              </button>
+                            </div>
+                          </div>
+                        ) : isUser ? (
+                          message.content
+                        ) : (
+                          <>
+                            {Array.isArray(message.toolEvents) &&
+                              message.toolEvents.length > 0 && (
+                                <div className="mb-2.5 flex flex-wrap gap-1.5">
+                                  {message.toolEvents.map((tool) => (
+                                    <span
+                                      key={tool.id}
+                                      title={tool.summary || tool.name}
+                                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                        tool.status === 'running'
+                                          ? 'border-[#12d9f5]/40 bg-[#092136]/75 text-[#d8f7ff]'
+                                          : tool.status === 'error'
+                                            ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+                                            : 'border-slate-700/70 bg-[#050d20] text-[#8d9bb5]'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`h-1.5 w-1.5 rounded-full ${
+                                          tool.status === 'running'
+                                            ? 'bg-[#12d9f5] animate-pulse'
+                                            : tool.status === 'error'
+                                              ? 'bg-rose-400'
+                                              : 'bg-emerald-400'
+                                        }`}
+                                      />
+                                      <span>{tool.name}</span>
+                                      <span className="opacity-70">
+                                        {tool.status === 'running'
+                                          ? 'running'
+                                          : tool.status === 'error'
+                                            ? 'failed'
+                                            : 'done'}
+                                      </span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            {message.content && (
+                              <ReactMarkdown
+                                remarkPlugins={[remarkGfm]}
+                                rehypePlugins={[rehypeHighlight]}
+                                components={MARKDOWN_COMPONENTS}
+                              >
+                                {message.content}
+                              </ReactMarkdown>
+                            )}
+                            {Array.isArray(message.sources) &&
+                              message.sources.length > 0 && (
+                                <div className="mt-3 pt-2.5 border-t border-slate-800/70">
+                                  <p className="text-[10px] font-medium uppercase tracking-wider text-[#6b7a99] mb-1.5">
+                                    Sources
+                                  </p>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {message.sources.map((src) => {
+                                      let hostname
+                                      try {
+                                        hostname = new URL(src.url).hostname.replace(/^www\./, '')
+                                      } catch {
+                                        hostname = ''
+                                      }
+                                      return (
+                                        <a
+                                          key={src.url}
+                                          href={src.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title={src.title || src.url}
+                                          className="inline-flex items-center gap-1.5 max-w-[260px] rounded-lg border border-slate-800/80 bg-[#050d20] px-2.5 py-1 text-[11px] text-[#8d9bb5] hover:border-[#12d9f5]/45 hover:text-[#d8f7ff] transition-colors"
+                                        >
+                                          <span className="h-1.5 w-1.5 rounded-full bg-[#12d9f5]/80 shrink-0" />
+                                          <span className="truncate">
+                                            {src.title || hostname || src.url}
+                                          </span>
+                                        </a>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            {Array.isArray(message.documentSources) &&
+                              message.documentSources.length > 0 && (
+                                <div className="mt-3 pt-2.5 border-t border-slate-800/70">
+                                  <p className="text-[10px] font-medium uppercase tracking-wider text-[#6b7a99] mb-1.5">
+                                    Documents
+                                  </p>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {message.documentSources.map((doc) => {
+                                      const key = `${doc.document_id}:${doc.chunk_index}:${doc.page_number ?? 'na'}`
+                                      return (
+                                        <span
+                                          key={key}
+                                          title={`${doc.filename}${doc.page_number ? ` — Page ${doc.page_number}` : ''} (Chunk ${doc.chunk_index + 1})`}
+                                          className="inline-flex items-center gap-1.5 max-w-[280px] rounded-lg border border-[#702bde]/40 bg-[#120d26]/70 px-2.5 py-1 text-[11px] text-indigo-200"
+                                        >
+                                          <svg
+                                            className="h-3 w-3 shrink-0 text-indigo-300"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="1.9"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            aria-hidden="true"
+                                          >
+                                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                            <path d="M14 2v6h6" />
+                                          </svg>
+                                          <span className="truncate">
+                                            {doc.filename}
+                                          </span>
+                                          <span className="shrink-0 text-[10px] text-indigo-300/80 tabular-nums">
+                                            {doc.page_number
+                                              ? `p.${doc.page_number} · c${doc.chunk_index + 1}`
+                                              : `c${doc.chunk_index + 1}`}
+                                          </span>
+                                        </span>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                          </>
+                        )}
+                      </div>
+
+                      {!isEditing && (
+                        <div
+                          className={`mt-1 px-1 flex items-center gap-1.5 text-[11px] text-[#6b7a99] ${
+                            isUser ? 'flex-row-reverse' : 'flex-row'
+                          }`}
+                        >
+                          {timestamp && (
+                            <span className="tabular-nums">{timestamp}</span>
+                          )}
+
+                          {!isUser && message.stopped && (
+                            <span className="rounded border border-slate-700/70 bg-[#050d20] px-1.5 py-0.5 text-[10px] text-[#8d9bb5]">
+                              Stopped
+                            </span>
+                          )}
+
+                          {isUser ? (
+                            onEditMessage && (
+                              <button
+                                type="button"
+                                disabled={isGenerating}
+                                onClick={() => startEditMessage(message)}
+                                aria-label="Edit message"
+                                title="Edit message"
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#8d9bb5] hover:text-[#12d9f5] hover:bg-slate-800/60 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all disabled:opacity-30 cursor-pointer"
+                              >
+                                <svg
+                                  className="h-3 w-3"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.9"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M12 20h9" />
+                                  <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                                </svg>
+                                <span>Edit</span>
+                              </button>
+                            )
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              {!isErrorMsg && (
+                                <CopyResponseButton text={message.content} />
+                              )}
+                              {isErrorMsg && onRetry && (
+                                <button
+                                  type="button"
+                                  disabled={isGenerating}
+                                  onClick={() => onRetry(message.id)}
+                                  aria-label="Retry response"
+                                  title="Retry"
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 text-[11px] text-rose-200 hover:bg-rose-500/25 disabled:opacity-40 transition-colors cursor-pointer"
+                                >
+                                  Retry
+                                </button>
+                              )}
+                              {onRegenerate && (
+                                <button
+                                  type="button"
+                                  disabled={isGenerating}
+                                  onClick={() => onRegenerate(message.id)}
+                                  aria-label="Regenerate response"
+                                  title="Regenerate"
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#8d9bb5] hover:text-[#12d9f5] hover:bg-slate-800/60 border border-transparent disabled:opacity-35 transition-colors cursor-pointer"
+                                >
+                                  <svg
+                                    className="h-3 w-3"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.9"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+                                    <path d="M21 3v5h-5" />
+                                  </svg>
+                                  <span>Regenerate</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
 
                 {activityState === 'thinking' && (
                   <div className="rounded-xl border border-slate-800/70 bg-[#071225] text-[#8d9bb5] mr-8 px-4 py-3 text-sm inline-flex items-center gap-2">

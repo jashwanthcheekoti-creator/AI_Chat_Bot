@@ -1,5 +1,19 @@
-
+import math
 from typing import Callable
+
+
+def estimate_text_tokens(text: str) -> int:
+    """
+    Fast, conservative local token estimate (~3.5 chars/token + overhead).
+    Used only for candidate selection before exact Gemini count_tokens verification.
+    """
+    if not text:
+        return 0
+    return math.ceil(len(text) / 3.5) + 4
+
+
+def estimate_messages_tokens(messages: list[dict]) -> int:
+    return sum(estimate_text_tokens(msg.get("content", "")) for msg in messages)
 
 
 def group_complete_turns(
@@ -8,7 +22,6 @@ def group_complete_turns(
     """
     Group previous messages into complete user-assistant exchanges.
     """
-
     turns = []
     pending_user_message = None
 
@@ -17,7 +30,6 @@ def group_complete_turns(
 
         if role == "user":
             pending_user_message = message.copy()
-
         elif role == "assistant":
             if pending_user_message is not None:
                 turns.append([
@@ -29,20 +41,25 @@ def group_complete_turns(
     return turns
 
 
-def select_recent_context(
+def select_recent_context_with_dropped(
     previous_messages: list[dict],
     current_message: dict,
     input_budget_tokens: int,
     count_tokens: Callable[[list[dict]], int],
-) -> list[dict]:
+) -> tuple[list[dict], list[list[dict]], int]:
     """
-    Select the largest recent sequence of complete turns that fits
-    within the total input-token budget.
+    Select the largest recent sequence of complete turns that fits within
+    `input_budget_tokens`, while minimizing remote Gemini `count_tokens` calls.
 
-    The current user message is included in every candidate count.
-    An oversized current message is rejected.
+    Strategy:
+    1. Reject an oversized current message immediately via exact count.
+    2. Use fast local estimation to pick the largest suffix candidate.
+    3. Verify that single candidate with exact `count_tokens`.
+       - Usually succeeds in 1 API call instead of O(log N) calls.
+       - If the estimate overshot, step down by complete turns until it fits.
+
+    Returns: (selected_messages_with_current, dropped_turns, exact_token_count)
     """
-
     if input_budget_tokens < 0:
         raise ValueError("Input token budget cannot be negative.")
 
@@ -56,51 +73,59 @@ def select_recent_context(
         raise ValueError("Current message cannot be empty.")
 
     current = current_message.copy()
-
-    # Validate and group previous messages.
     turns = group_complete_turns(previous_messages)
 
-    # The current question must fit even without history.
+    # Fast check: if current message is clearly huge or there's no history, count it once
     current_tokens = count_tokens([current])
-
     if current_tokens > input_budget_tokens:
         raise ValueError(
             "Current message exceeds the available input-token budget."
         )
 
-    # Binary search for the largest recent suffix that fits.
-    low = 0
-    high = len(turns)
-    best_count = 0
+    if not turns:
+        return [current], [], current_tokens
 
-    while low <= high:
-        mid = (low + high) // 2
-
-        candidate_turns = turns[-mid:] if mid else []
-
-        candidate_messages = [
-            message
-            for turn in candidate_turns
-            for message in turn
-        ]
-
-        # Count the complete input, including the current question.
-        candidate_context = candidate_messages + [current]
-
-        candidate_tokens = count_tokens(candidate_context)
-
-        if candidate_tokens <= input_budget_tokens:
-            best_count = mid
-            low = mid + 1
+    # Pick largest suffix that fits using local estimation (zero API calls)
+    used_est = estimate_text_tokens(current["content"])
+    candidate_count = 0
+    for turn in reversed(turns):
+        turn_est = estimate_messages_tokens(turn)
+        if used_est + turn_est <= input_budget_tokens:
+            used_est += turn_est
+            candidate_count += 1
         else:
-            high = mid - 1
+            break
 
-    selected_turns = turns[-best_count:] if best_count else []
+    # Verify with exact Gemini count_tokens; shrink only if estimate overshot
+    exact_tokens = current_tokens
+    best_count = candidate_count
+    while best_count > 0:
+        selected_turns = turns[-best_count:]
+        candidate_messages = [
+            msg for turn in selected_turns for msg in turn
+        ] + [current]
+        exact_tokens = count_tokens(candidate_messages)
+        if exact_tokens <= input_budget_tokens:
+            dropped = turns[:-best_count]
+            return candidate_messages, dropped, exact_tokens
+        best_count -= 1
 
-    selected_messages = [
-        message
-        for turn in selected_turns
-        for message in turn
-    ]
+    return [current], turns, current_tokens
 
-    return selected_messages + [current]
+
+def select_recent_context(
+    previous_messages: list[dict],
+    current_message: dict,
+    input_budget_tokens: int,
+    count_tokens: Callable[[list[dict]], int],
+) -> list[dict]:
+    """
+    Backward-compatible wrapper returning only the selected messages list.
+    """
+    selected, _dropped, _tokens = select_recent_context_with_dropped(
+        previous_messages=previous_messages,
+        current_message=current_message,
+        input_budget_tokens=input_budget_tokens,
+        count_tokens=count_tokens,
+    )
+    return selected

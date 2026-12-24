@@ -1,18 +1,57 @@
-
+import asyncio
+import json
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from context_manager import select_recent_context
+from agent_loop import run_agent_stream
+from auth import require_authenticated_user
+from context_assembly import assemble_system_instruction
+from context_manager import select_recent_context_with_dropped
+from document_service import (
+    ALLOWED_EXTENSIONS,
+    MAX_PDF_BYTES,
+    MAX_TEXT_BYTES,
+    DocumentValidationError,
+    process_document_bytes,
+    sanitize_filename,
+)
+from document_store import (
+    CHUNK_INSERT_BATCH_SIZE,
+    DocumentStoreError,
+    cleanup_document_record,
+    create_document_record,
+    delete_user_document,
+    get_user_document,
+    insert_document_chunks,
+    list_user_documents,
+    mark_document_ready,
+    validate_document_uuid,
+)
 from gemini_tokenizer import create_gemini_token_counter
+from tools import ToolExecutor, create_default_registry
+from memory_service import (
+    create_user_memory,
+    delete_user_memory,
+    extract_explicit_memory,
+    fetch_conversation_summary,
+    fetch_user_memories,
+    search_cross_chat_messages,
+    select_relevant_memories,
+    summarize_turns_with_gemini,
+    update_conversation_summary_guarded,
+    update_user_memory,
+)
 
 
 # --------------------------------------------------
@@ -69,6 +108,10 @@ If you are uncertain, say so honestly.
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
+tool_registry = create_default_registry()
+tool_executor = ToolExecutor(tool_registry)
+TOOL_DECLARATION_TOKENS = tool_registry.estimate_declaration_tokens()
+
 count_tokens = create_gemini_token_counter(
     client=client,
     model=GEMINI_MODEL,
@@ -103,150 +146,669 @@ logging.info("Output budget: %s", MAX_OUTPUT_TOKENS)
 # --------------------------------------------------
 
 class ChatMessage(BaseModel):
+    id: int | None = None
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1)
 
 
 class ChatRequest(BaseModel):
-    messages: list[ChatMessage] = Field(
-        min_length=1,
-        max_length=100,
-    )
+    # Phase 9A: Removed max_length=100 ceiling; context selection manages budget safely.
+    messages: list[ChatMessage] = Field(min_length=1)
+    conversation_id: int | None = None
+    use_memory: bool = True
+    use_retrieval: bool = True
+    document_ids: list[str] | None = Field(default=None, max_length=10)
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=1000)
+    category: Literal["preference", "fact", "project", "goal", "general"] = "general"
+
+
+class MemoryUpdateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=1000)
+    category: Literal["preference", "fact", "project", "goal", "general"] | None = None
 
 
 # --------------------------------------------------
-# 7. Convert frontend messages to Gemini format
+# 7. Helpers
 # --------------------------------------------------
 
 def build_gemini_contents(messages: list[dict]):
-
     gemini_contents = []
-
     for message in messages:
-
-        gemini_role = (
-            "model"
-            if message["role"] == "assistant"
-            else "user"
-        )
-
+        gemini_role = "model" if message["role"] == "assistant" else "user"
         gemini_contents.append(
             types.Content(
                 role=gemini_role,
-                parts=[
-                    types.Part.from_text(
-                        text=message["content"]
-                    )
-                ],
+                parts=[types.Part.from_text(text=message["content"])],
             )
         )
-
     return gemini_contents
 
 
-# --------------------------------------------------
-# 8. Chat endpoint with token-aware context
-# --------------------------------------------------
-
-@app.post("/chat")
-def receive_message(request: ChatRequest):
-
-    # Normalize incoming messages.
+def _prepare_context(request: ChatRequest, user: dict):
+    """
+    Shared Phase 9A–9D context preparation pipeline:
+      1. Validate messages.
+      2. Handle explicit "Remember that..." memory creation (if use_memory).
+      3. Load relevant persistent user memories (9C).
+      4. Load rolling conversation summary (9B).
+      5. Retrieve cross-chat full-text excerpts (9D).
+      6. Assemble system instruction with untrusted-data boundaries.
+      7. Select recent complete turns within the remaining input budget (9A).
+    """
     messages = [
         {
+            "id": message.id,
             "role": message.role,
             "content": message.content.strip(),
         }
         for message in request.messages
     ]
 
-    # Reject empty messages.
     if any(not message["content"] for message in messages):
         raise HTTPException(
             status_code=400,
-            detail="Messages cannot contain empty content."
+            detail="Messages cannot contain empty content.",
         )
 
-    # The final message must be from the user.
     if messages[-1]["role"] != "user":
         raise HTTPException(
             status_code=400,
-            detail="The last message must be from the user."
+            detail="The last message must be from the user.",
         )
 
-    # Separate previous history and current question.
     previous_messages = messages[:-1]
     current_message = messages[-1]
+    user_token = user["token"]
+    user_id = user["id"]
 
-    try:
-        # Select recent complete exchanges using the real
-        # Gemini tokenizer and the configured input budget.
-        selected_context = select_recent_context(
-            previous_messages=previous_messages,
-            current_message=current_message,
-            input_budget_tokens=INPUT_TOKEN_BUDGET,
-            count_tokens=count_tokens,
+    # Phase 10D.2b: Validate optional request-scoped document IDs and build
+    # in-memory per-request tool execution context (never exposed to Gemini).
+    validated_document_ids: list[str] | None = None
+    exclude_tools: set[str] = set()
+    if request.document_ids is not None:
+        if len(request.document_ids) == 0:
+            exclude_tools.add("search_documents")
+        else:
+            seen_doc_ids: set[str] = set()
+            validated_document_ids = []
+            for raw_doc_id in request.document_ids:
+                try:
+                    safe_doc_id = validate_document_uuid(raw_doc_id)
+                except ValueError as err:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Invalid document ID in document_ids.",
+                    ) from err
+                if safe_doc_id not in seen_doc_ids:
+                    seen_doc_ids.add(safe_doc_id)
+                    validated_document_ids.append(safe_doc_id)
+    else:
+        try:
+            available_docs = list_user_documents(user_token=user_token, limit=1)
+            if not available_docs:
+                exclude_tools.add("search_documents")
+        except DocumentStoreError:
+            logging.warning("Skipping search_documents: unable to check user documents.")
+            exclude_tools.add("search_documents")
+
+    execution_context = {
+        "user_id": user_id,
+        "user_token": user_token,
+        "document_ids": validated_document_ids,
+    }
+
+    # Explicit memory detection ("Remember that...")
+    memory_saved_event = None
+    if request.use_memory:
+        explicit = extract_explicit_memory(current_message["content"])
+        if explicit:
+            mem_content, mem_category = explicit
+            try:
+                result = create_user_memory(
+                    user_token=user_token,
+                    user_id=user_id,
+                    content=mem_content,
+                    category=mem_category,
+                )
+                if result.get("memory"):
+                    memory_saved_event = {
+                        "content": mem_content,
+                        "category": mem_category,
+                        "duplicate": bool(result.get("duplicate")),
+                    }
+            except ValueError as err:
+                logging.info("Explicit memory skipped: %s", err)
+            except Exception:
+                logging.warning("Explicit memory persistence failed.")
+
+    # Phase 9C: Load relevant user memories
+    relevant_memories = []
+    if request.use_memory:
+        all_memories = fetch_user_memories(user_token, limit=40)
+        relevant_memories = select_relevant_memories(
+            all_memories,
+            current_message["content"],
+            max_items=12,
         )
 
-        selected_tokens = count_tokens(selected_context)
+    # Phase 9B: Load rolling conversation summary
+    summary_text = None
+    summary_upto_id = None
+    if request.conversation_id is not None:
+        summary_row = fetch_conversation_summary(user_token, request.conversation_id)
+        if summary_row:
+            summary_text = summary_row.get("summary")
+            summary_upto_id = summary_row.get("summary_upto_message_id")
+
+    # Phase 9D: Cross-chat full-text retrieval (excluding current conversation)
+    retrieved_excerpts = []
+    if request.use_retrieval:
+        retrieved_excerpts = search_cross_chat_messages(
+            user_token=user_token,
+            query_text=current_message["content"],
+            exclude_conversation_id=request.conversation_id,
+            limit=4,
+        )
+
+    assembled_instruction, extra_context_tokens = assemble_system_instruction(
+        base_instruction=SYSTEM_INSTRUCTION,
+        memories=relevant_memories,
+        summary=summary_text,
+        retrieved_excerpts=retrieved_excerpts,
+    )
+
+    # Use the real Gemini token counter for the COMPLETE assembled system instruction
+    # whenever optional context (memories, summary, or retrieval) is injected.
+    effective_count_tokens = (
+        count_tokens
+        if assembled_instruction == SYSTEM_INSTRUCTION.strip()
+        else create_gemini_token_counter(
+            client=client,
+            model=GEMINI_MODEL,
+            system_instruction=assembled_instruction,
+        )
+    )
+
+    try:
+        # Account for active tool declaration tokens alongside the full assembled system
+        # instruction so initial + follow-up tool rounds stay inside INPUT_TOKEN_BUDGET.
+        active_decl_tokens = tool_registry.estimate_declaration_tokens(
+            exclude_names=exclude_tools
+        )
+        effective_input_budget = max(512, INPUT_TOKEN_BUDGET - active_decl_tokens)
+        selected_context, dropped_turns, selected_tokens = (
+            select_recent_context_with_dropped(
+                previous_messages=previous_messages,
+                current_message=current_message,
+                input_budget_tokens=effective_input_budget,
+                count_tokens=effective_count_tokens,
+            )
+        )
 
         logging.info(
-            "Selected %s of %s previous messages. Input tokens: %s",
+            "Selected %s/%s prior msgs (%s dropped turns, %s total input tokens, %s est extra tokens, %s memories, %s excerpts).",
             len(selected_context) - 1,
             len(previous_messages),
+            len(dropped_turns),
             selected_tokens,
+            extra_context_tokens,
+            len(relevant_memories),
+            len(retrieved_excerpts),
         )
-
     except ValueError as error:
-        raise HTTPException(
-            status_code=413,
-            detail=str(error),
-        ) from error
-
+        raise HTTPException(status_code=413, detail=str(error)) from error
     except Exception:
         logging.exception("Gemini token counting failed.")
-
         raise HTTPException(
             status_code=502,
-            detail="Unable to prepare the AI conversation context."
+            detail="Unable to prepare the AI conversation context.",
         )
+
+    return {
+        "selected_context": selected_context,
+        "dropped_turns": dropped_turns,
+        "assembled_instruction": assembled_instruction,
+        "summary_text": summary_text,
+        "summary_upto_id": summary_upto_id,
+        "memory_saved_event": memory_saved_event,
+        "execution_context": execution_context,
+        "exclude_tools": exclude_tools,
+    }
+
+
+def _maybe_update_summary_background(
+    user_token: str,
+    conversation_id: int,
+    existing_summary: str | None,
+    previous_upto_id: int | None,
+    dropped_turns: list[list[dict]],
+):
+    """
+    Background task: summarize newly dropped turns and conditionally persist
+    using optimistic concurrency control so newer summaries are never overwritten.
+    """
+    if not dropped_turns:
+        return
+
+    new_turns = []
+    max_msg_id = previous_upto_id
+    for turn in dropped_turns:
+        turn_ids = [
+            int(m["id"]) for m in turn if m.get("id") is not None and str(m["id"]).isdigit()
+        ]
+        if not turn_ids:
+            # Skip un-persisted turns so the summary cursor never drifts or duplicates
+            continue
+        turn_max_id = max(turn_ids)
+        if previous_upto_id is not None and turn_max_id <= previous_upto_id:
+            continue
+        new_turns.append(turn)
+        if max_msg_id is None or turn_max_id > max_msg_id:
+            max_msg_id = turn_max_id
+
+    if not new_turns or max_msg_id is None:
+        return
+
+    updated_summary = summarize_turns_with_gemini(
+        client=client,
+        model=GEMINI_MODEL,
+        existing_summary=existing_summary,
+        dropped_turns=new_turns,
+    )
+    if not updated_summary:
+        return
+
+    update_conversation_summary_guarded(
+        user_token=user_token,
+        conversation_id=conversation_id,
+        summary_text=updated_summary,
+        upto_message_id=max_msg_id,
+        previous_upto_id=previous_upto_id,
+    )
+
+
+# --------------------------------------------------
+# 8. Memory Management Endpoints (Phase 9C)
+# --------------------------------------------------
+
+@app.get("/memories")
+def list_memories(user: dict = Depends(require_authenticated_user)):
+    memories = fetch_user_memories(user["token"], limit=100)
+    return {"memories": memories}
+
+
+@app.post("/memories", status_code=201)
+def add_memory(
+    payload: MemoryCreateRequest,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        result = create_user_memory(
+            user_token=user["token"],
+            user_id=user["id"],
+            content=payload.content,
+            category=payload.category,
+        )
+        return result
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.patch("/memories/{memory_id}")
+def edit_memory(
+    memory_id: int,
+    payload: MemoryUpdateRequest,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        updated = update_user_memory(
+            user_token=user["token"],
+            memory_id=memory_id,
+            content=payload.content,
+            category=payload.category,
+        )
+        return {"memory": updated}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.delete("/memories/{memory_id}")
+def remove_memory(
+    memory_id: int,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        delete_user_memory(user_token=user["token"], memory_id=memory_id)
+        return {"status": "deleted"}
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+# --------------------------------------------------
+# 8b. Document Management Endpoints (Phase 10D.2a)
+# --------------------------------------------------
+
+UPLOAD_READ_CHUNK_BYTES = 64 * 1024  # 64 KB bounded reads
+
+
+def _parse_optional_conversation_id(raw_value: str | None) -> int | None:
+    if raw_value is None:
+        return None
+    stripped = str(raw_value).strip()
+    if not stripped:
+        return None
+    if not stripped.isdigit() or int(stripped) <= 0:
+        raise HTTPException(status_code=400, detail="Invalid conversation_id.")
+    return int(stripped)
+
+
+@app.post("/documents/upload", status_code=201)
+async def upload_document(
+    file: UploadFile = File(...),
+    conversation_id: str | None = Form(default=None),
+    user: dict = Depends(require_authenticated_user),
+):
+    parsed_conv_id = _parse_optional_conversation_id(conversation_id)
 
     try:
-        # Convert selected messages into Gemini Content objects.
-        gemini_contents = build_gemini_contents(
-            selected_context
+        safe_name = sanitize_filename(file.filename or "")
+    except DocumentValidationError as err:
+        await file.close()
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    ext = os.path.splitext(safe_name)[1].lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        await file.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Allowed formats: PDF, TXT, MD, CSV, JSON.",
         )
 
-        # Generate a response using the selected conversation.
-        response = client.models.generate_content(
+    max_bytes = MAX_PDF_BYTES if ext == ".pdf" else MAX_TEXT_BYTES
+    limit_mb = max_bytes // (1024 * 1024)
+    chunks_buffer = bytearray()
+
+    try:
+        while True:
+            piece = await file.read(UPLOAD_READ_CHUNK_BYTES)
+            if not piece:
+                break
+            chunks_buffer.extend(piece)
+            if len(chunks_buffer) > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File exceeds the maximum allowed size ({limit_mb} MB for {ext.upper()}).",
+                )
+    finally:
+        await file.close()
+
+    if not chunks_buffer:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    try:
+        processed = await asyncio.to_thread(
+            process_document_bytes,
+            filename=safe_name,
+            content_type=file.content_type,
+            data=bytes(chunks_buffer),
+        )
+    except DocumentValidationError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    try:
+        created_doc = await asyncio.to_thread(
+            create_document_record,
+            user_token=user["token"],
+            user_id=user["id"],
+            processed=processed,
+            conversation_id=parsed_conv_id,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except DocumentStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+    doc_id = created_doc["id"]
+    try:
+        inserted_count = await asyncio.to_thread(
+            insert_document_chunks,
+            user_token=user["token"],
+            user_id=user["id"],
+            document_id=doc_id,
+            chunks=processed.chunks,
+            batch_size=CHUNK_INSERT_BATCH_SIZE,
+        )
+        ready_doc = await asyncio.to_thread(
+            mark_document_ready,
+            user_token=user["token"],
+            document_id=doc_id,
+            chunk_count=inserted_count,
+        )
+    except DocumentStoreError as err:
+        cleaned = await asyncio.to_thread(
+            cleanup_document_record,
+            user_token=user["token"],
+            document_id=doc_id,
+        )
+        if not cleaned:
+            logging.error(
+                "Upload failed and compensating cleanup failed (document_id=%s).",
+                doc_id,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Document upload failed and automatic cleanup could not be completed.",
+            ) from err
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+    return {"document": ready_doc}
+
+
+@app.get("/documents")
+def get_documents(
+    conversation_id: int | None = Query(default=None, gt=0),
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        documents = list_user_documents(
+            user_token=user["token"],
+            conversation_id=conversation_id,
+            limit=100,
+        )
+        return {"documents": documents}
+    except DocumentStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.get("/documents/{document_id}")
+def get_document_metadata(
+    document_id: str,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        safe_id = validate_document_uuid(document_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    try:
+        document = get_user_document(user_token=user["token"], document_id=safe_id)
+        return {"document": document}
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except DocumentStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.delete("/documents/{document_id}")
+def remove_document(
+    document_id: str,
+    user: dict = Depends(require_authenticated_user),
+):
+    try:
+        safe_id = validate_document_uuid(document_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    try:
+        deleted_id = delete_user_document(user_token=user["token"], document_id=safe_id)
+        return {"status": "deleted", "id": deleted_id}
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except DocumentStoreError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+# --------------------------------------------------
+# 9. Chat endpoint with token-aware context
+# --------------------------------------------------
+
+@app.post("/chat")
+def receive_message(
+    request: ChatRequest,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(require_authenticated_user),
+):
+    ctx = _prepare_context(request, user)
+
+    try:
+        gemini_contents = build_gemini_contents(ctx["selected_context"])
+        reply_chunks = []
+        error_msg = None
+
+        for event_type, payload in run_agent_stream(
+            client=client,
             model=GEMINI_MODEL,
             contents=gemini_contents,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-            ),
-        )
+            system_instruction=ctx["assembled_instruction"],
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+            input_budget_tokens=INPUT_TOKEN_BUDGET,
+            registry=tool_registry,
+            executor=tool_executor,
+            execution_context=ctx["execution_context"],
+            exclude_tools=ctx["exclude_tools"],
+        ):
+            if event_type == "chunk" and isinstance(payload.get("text"), str):
+                reply_chunks.append(payload["text"])
+            elif event_type == "error":
+                error_msg = payload.get("message") or "The AI service could not generate a response."
 
-        reply = response.text
+        if error_msg and not reply_chunks:
+            raise HTTPException(status_code=502, detail=error_msg)
 
+        reply = "".join(reply_chunks)
         if not reply or not reply.strip():
             raise HTTPException(
                 status_code=502,
-                detail="The AI provider returned an empty response."
+                detail="The AI provider returned an empty response.",
+            )
+
+        if request.conversation_id is not None and ctx["dropped_turns"]:
+            background_tasks.add_task(
+                _maybe_update_summary_background,
+                user["token"],
+                request.conversation_id,
+                ctx["summary_text"],
+                ctx["summary_upto_id"],
+                ctx["dropped_turns"],
             )
 
         return {
             "status": "success",
             "reply": reply,
+            "memory_saved": ctx["memory_saved_event"],
         }
-
     except HTTPException:
         raise
-
     except Exception:
         logging.exception("Gemini API request failed.")
-
         raise HTTPException(
             status_code=502,
-            detail="The AI service could not generate a response."
+            detail="The AI service could not generate a response.",
         )
+
+
+# --------------------------------------------------
+# 10. Streaming chat endpoint
+# --------------------------------------------------
+
+@app.post("/chat/stream")
+async def stream_message(
+    request: ChatRequest,
+    raw_request: Request,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(require_authenticated_user),
+):
+    ctx = _prepare_context(request, user)
+    gemini_contents = build_gemini_contents(ctx["selected_context"])
+    cancel_event = threading.Event()
+
+    def create_event(event_type, payload):
+        return f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
+
+    async def generate():
+        try:
+            if await raw_request.is_disconnected():
+                cancel_event.set()
+                return
+
+            if ctx["memory_saved_event"]:
+                yield create_event("memory_saved", ctx["memory_saved_event"])
+
+            for event_type, payload in run_agent_stream(
+                client=client,
+                model=GEMINI_MODEL,
+                contents=gemini_contents,
+                system_instruction=ctx["assembled_instruction"],
+                max_output_tokens=MAX_OUTPUT_TOKENS,
+                input_budget_tokens=INPUT_TOKEN_BUDGET,
+                registry=tool_registry,
+                executor=tool_executor,
+                is_cancelled=cancel_event.is_set,
+                execution_context=ctx["execution_context"],
+                exclude_tools=ctx["exclude_tools"],
+            ):
+                if await raw_request.is_disconnected():
+                    cancel_event.set()
+                    logging.info("Client disconnected; stopping agent stream.")
+                    return
+                yield create_event(event_type, payload)
+
+            if (
+                not cancel_event.is_set()
+                and request.conversation_id is not None
+                and ctx["dropped_turns"]
+            ):
+                background_tasks.add_task(
+                    _maybe_update_summary_background,
+                    user["token"],
+                    request.conversation_id,
+                    ctx["summary_text"],
+                    ctx["summary_upto_id"],
+                    ctx["dropped_turns"],
+                )
+        except Exception:
+            logging.exception("Gemini streaming failed.")
+            yield create_event(
+                "error",
+                {"message": "The AI service could not generate a response."},
+            )
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

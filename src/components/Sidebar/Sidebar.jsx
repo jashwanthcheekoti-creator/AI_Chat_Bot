@@ -12,6 +12,10 @@ export function Sidebar({
   onNewChat,
   onDeleteChat,
   onRenameChat,
+  userEmail = '',
+  onSignOut,
+  onOpenMemory,
+  onOpenDocuments,
 }) {
   const [editingId, setEditingId] = useState(null)
   const [draftTitle, setDraftTitle] = useState('')
@@ -231,8 +235,64 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Bottom Settings + Profile */}
+      {/* Bottom Documents + Memory + Settings + Profile */}
       <div className="p-3 border-t border-slate-800/60 flex flex-col gap-2">
+        {onOpenDocuments && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenDocuments()
+              onClose?.()
+            }}
+            className="w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-[#8d9bb5] transition-colors hover:bg-slate-800/50 hover:text-[#12d9f5] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/40 cursor-pointer"
+          >
+            <svg
+              className="h-3.5 w-3.5 shrink-0"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6" />
+              <path d="M16 13H8" />
+              <path d="M16 17H8" />
+            </svg>
+            <span>Documents</span>
+          </button>
+        )}
+
+        {onOpenMemory && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenMemory()
+              onClose?.()
+            }}
+            className="w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-[#8d9bb5] transition-colors hover:bg-slate-800/50 hover:text-[#12d9f5] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/40 cursor-pointer"
+          >
+            <svg
+              className="h-3.5 w-3.5 shrink-0"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 4.1 3 5.2V17h6v-2.8c1.8-1.1 3-3 3-5.2a6 6 0 0 0-6-6Z" />
+              <path d="M9 21h6" />
+              <path d="M10 17v4" />
+              <path d="M14 17v4" />
+            </svg>
+            <span>Memory</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-[#8d9bb5] transition-colors hover:bg-slate-800/50 hover:text-[#f2f6ff] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/40 cursor-pointer"
@@ -254,15 +314,45 @@ export function Sidebar({
         </button>
 
         <div className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 bg-[#071225] border border-slate-800/70">
-          <div className="h-7 w-7 rounded-full bg-[#702bde]/25 border border-[#702bde]/50 flex items-center justify-center text-[11px] font-semibold text-indigo-200 shrink-0">
-            U
+          <div className="h-7 w-7 rounded-full bg-[#702bde]/25 border border-[#702bde]/50 flex items-center justify-center text-[11px] font-semibold text-indigo-200 shrink-0 uppercase">
+            {userEmail ? userEmail.charAt(0) : 'U'}
           </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#f2f6ff] truncate">
-              Workspace User
+          <div className="min-w-0 flex-1">
+            <p
+              className="text-xs font-medium text-[#f2f6ff] truncate"
+              title={userEmail || 'Workspace User'}
+            >
+              {userEmail || 'Workspace User'}
             </p>
-            <p className="text-[10px] text-[#8d9bb5] truncate">Pro Plan</p>
+            <p className="text-[10px] text-[#8d9bb5] truncate">Signed in</p>
           </div>
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={() => {
+                onSignOut()
+                onClose?.()
+              }}
+              aria-label="Sign out"
+              title="Sign out"
+              className="shrink-0 p-1.5 rounded-md text-[#8d9bb5] hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
+            >
+              <svg
+                className="h-3.5 w-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
     </div>
