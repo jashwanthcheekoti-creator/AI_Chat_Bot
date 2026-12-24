@@ -209,6 +209,13 @@ export function ChatArea({
   onRegenerate,
   onEditMessage,
   onRetry,
+  speechSupported = false,
+  speechStatus = 'idle',
+  speakingMessageId = null,
+  onSpeakMessage,
+  onPauseSpeech,
+  onResumeSpeech,
+  onStopSpeech,
 }) {
   const [disableBloom, setDisableBloom] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
@@ -697,6 +704,108 @@ export function ChatArea({
                               {!isErrorMsg && (
                                 <CopyResponseButton text={message.content} />
                               )}
+                              {!isErrorMsg &&
+                                speechSupported &&
+                                message.content &&
+                                (() => {
+                                  const isThisSpeaking =
+                                    speakingMessageId === message.id &&
+                                    speechStatus === 'speaking'
+                                  const isThisPaused =
+                                    speakingMessageId === message.id &&
+                                    speechStatus === 'paused'
+
+                                  if (isThisSpeaking || isThisPaused) {
+                                    return (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            isThisPaused
+                                              ? onResumeSpeech?.()
+                                              : onPauseSpeech?.()
+                                          }
+                                          aria-label={
+                                            isThisPaused
+                                              ? 'Resume speaking'
+                                              : 'Pause speaking'
+                                          }
+                                          title={
+                                            isThisPaused ? 'Resume' : 'Pause'
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#12d9f5] bg-[#092136]/80 border border-[#12d9f5]/35 hover:border-[#12d9f5]/60 transition-colors cursor-pointer"
+                                        >
+                                          {isThisPaused ? (
+                                            <>
+                                              <svg
+                                                className="h-3 w-3"
+                                                viewBox="0 0 24 24"
+                                                fill="currentColor"
+                                                aria-hidden="true"
+                                              >
+                                                <polygon points="6 4 20 12 6 20 6 4" />
+                                              </svg>
+                                              <span>Resume</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <span className="h-1.5 w-1.5 rounded-full bg-[#12d9f5] animate-pulse" />
+                                              <span>Pause</span>
+                                            </>
+                                          )}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => onStopSpeech?.()}
+                                          aria-label="Stop speaking"
+                                          title="Stop speaking"
+                                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-rose-300 bg-rose-500/15 border border-rose-400/35 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                                        >
+                                          <svg
+                                            className="h-2.5 w-2.5"
+                                            viewBox="0 0 24 24"
+                                            fill="currentColor"
+                                            aria-hidden="true"
+                                          >
+                                            <rect x="5" y="5" width="14" height="14" rx="2" />
+                                          </svg>
+                                          <span>Stop</span>
+                                        </button>
+                                      </>
+                                    )
+                                  }
+
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onSpeakMessage?.(
+                                          message.content,
+                                          message.id,
+                                        )
+                                      }
+                                      aria-label="Speak response"
+                                      title="Speak"
+                                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#8d9bb5] hover:text-[#12d9f5] hover:bg-slate-800/60 border border-transparent transition-colors cursor-pointer"
+                                    >
+                                      <svg
+                                        className="h-3 w-3"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.9"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                      >
+                                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                                      </svg>
+                                      <span>Speak</span>
+                                    </button>
+                                  )
+                                })()}
                               {isErrorMsg && onRetry && (
                                 <button
                                   type="button"

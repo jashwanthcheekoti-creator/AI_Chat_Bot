@@ -7,6 +7,8 @@ import { AuthScreen } from './components/Auth/AuthScreen'
 import { MemoryModal } from './components/Memory/MemoryModal'
 import { DocumentsModal } from './components/Documents/DocumentsModal'
 import { useMediaAttachments } from './hooks/useMediaAttachments'
+import { useSpeechSynthesis } from './hooks/useSpeechSynthesis'
+import { useVoiceRecorder } from './hooks/useVoiceRecorder'
 import { supabase } from './lib/supabase'
 import { uploadDocument, validateClientDocument } from './lib/documents'
 import {
@@ -160,7 +162,14 @@ function App() {
   const [dbError, setDbError] = useState('')
   const [conversations, setConversations] = useState([])
   const [activeChatId, setActiveChatId] = useState(null)
+  const [composerText, setComposerText] = useState('')
   const mediaAttachments = useMediaAttachments(activeChatId)
+  const speech = useSpeechSynthesis()
+  const voiceRecorder = useVoiceRecorder({
+    onTranscript: (transcript) => {
+      setComposerText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript))
+    },
+  })
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [isMemoryOpen, setIsMemoryOpen] = useState(false)
   const [isDocumentsOpen, setIsDocumentsOpen] = useState(false)
@@ -898,6 +907,8 @@ function App() {
     const content = rawContent.trim()
     const pendingImages = mediaAttachments.getPendingForChat(activeChatId)
     if ((!content && pendingImages.length === 0) || orbActivity !== 'idle' || mediaAttachments.isUploading) return
+    setComposerText('')
+    voiceRecorder.cancelRecording()
 
     clearPendingTimers()
     const currentConvId = conversationIdRef.current
@@ -1286,6 +1297,8 @@ function App() {
     if (chatId === activeChatId) return
     conversationIdRef.current += 1
     clearPendingTimers()
+    voiceRecorder.cancelRecording()
+    speech.stop()
     setOrbActivity('idle')
     setUploadError('')
     setActiveChatId(chatId)
@@ -1294,6 +1307,8 @@ function App() {
   const handleNewChat = () => {
     conversationIdRef.current += 1
     clearPendingTimers()
+    voiceRecorder.cancelRecording()
+    speech.stop()
     setOrbActivity('idle')
     setUploadError('')
     setAttachmentsByChat((prev) => {
@@ -1377,6 +1392,9 @@ function App() {
     }
     setConversations([])
     setActiveChatId(null)
+    setComposerText('')
+    voiceRecorder.cancelRecording()
+    speech.stop()
     setAttachmentsByChat({})
     setUploadingFiles([])
     setUploadError('')
@@ -1463,8 +1481,17 @@ function App() {
           onRegenerate={handleRegenerateResponse}
           onEditMessage={handleEditMessage}
           onRetry={handleRegenerateResponse}
+          speechSupported={speech.supported}
+          speechStatus={speech.status}
+          speakingMessageId={speech.speakingMessageId}
+          onSpeakMessage={speech.speak}
+          onPauseSpeech={speech.pause}
+          onResumeSpeech={speech.resume}
+          onStopSpeech={speech.stop}
         />
         <MessageInput
+          value={composerText}
+          onChange={setComposerText}
           onSend={handleSendMessage}
           onStop={handleStopGeneration}
           isGenerating={orbActivity !== 'idle'}
@@ -1482,6 +1509,14 @@ function App() {
           }
           onRemoveImage={(mediaId) => mediaAttachments.removeImage(mediaId, activeChatId)}
           onDismissImageError={() => mediaAttachments.dismissError(activeChatId)}
+          voiceStatus={voiceRecorder.status}
+          voiceElapsedSeconds={voiceRecorder.elapsedSeconds}
+          voiceMaxSeconds={voiceRecorder.maxSeconds}
+          voiceError={voiceRecorder.error}
+          onStartVoice={voiceRecorder.startRecording}
+          onStopVoice={voiceRecorder.stopAndTranscribe}
+          onCancelVoice={voiceRecorder.cancelRecording}
+          onDismissVoiceError={voiceRecorder.dismissError}
         />
       </main>
 

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { formatRecordingTime } from '../../lib/audio'
 import { ALLOWED_DOCUMENT_ACCEPT } from '../../lib/documents'
 import { ALLOWED_IMAGE_ACCEPT } from '../../lib/media'
 
@@ -24,6 +25,14 @@ export function MessageInput({
   onUploadImages,
   onRemoveImage,
   onDismissImageError,
+  voiceStatus = 'idle',
+  voiceElapsedSeconds = 0,
+  voiceMaxSeconds = 120,
+  voiceError = '',
+  onStartVoice,
+  onStopVoice,
+  onCancelVoice,
+  onDismissVoiceError,
 }) {
   const [internalText, setInternalText] = useState('')
   const fileInputRef = useRef(null)
@@ -32,7 +41,13 @@ export function MessageInput({
   const isControlled = value !== undefined
   const text = isControlled ? value : internalText
   const isUploading = uploadingFiles.length > 0 || uploadingImages.length > 0
-  const canSend = !disabled && !isGenerating && !isUploading && (Boolean(text.trim()) || imageAttachments.length > 0)
+  const isVoiceBusy = voiceStatus === 'recording' || voiceStatus === 'transcribing'
+  const canSend =
+    !disabled &&
+    !isGenerating &&
+    !isUploading &&
+    !isVoiceBusy &&
+    (Boolean(text.trim()) || imageAttachments.length > 0)
 
   const handleChange = (event) => {
     const nextValue = event.target.value
@@ -81,6 +96,9 @@ export function MessageInput({
   const hasAttachmentsBanner =
     uploadError ||
     imageUploadError ||
+    voiceError ||
+    voiceStatus === 'recording' ||
+    voiceStatus === 'transcribing' ||
     attachments.length > 0 ||
     uploadingFiles.length > 0 ||
     imageAttachments.length > 0 ||
@@ -90,6 +108,82 @@ export function MessageInput({
     <div className="shrink-0 w-full px-4 sm:px-6 pb-5 pt-1">
       {hasAttachmentsBanner && (
         <div className="max-w-[595px] w-full mx-auto mb-2 space-y-1.5">
+          {voiceError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/35 px-3 py-1.5 text-[11px] text-rose-200"
+            >
+              <span className="truncate">{voiceError}</span>
+              {onDismissVoiceError && (
+                <button
+                  type="button"
+                  onClick={onDismissVoiceError}
+                  aria-label="Dismiss voice error"
+                  className="shrink-0 text-rose-200/80 hover:text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          )}
+
+          {voiceStatus === 'recording' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-[#1a0d16]/85 px-3 py-1.5 text-[11px] text-rose-100"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                <span className="font-medium">Recording</span>
+                <span className="tabular-nums text-rose-200/90">
+                  {formatRecordingTime(voiceElapsedSeconds)} / {formatRecordingTime(voiceMaxSeconds)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onStopVoice}
+                  aria-label="Stop and transcribe recording"
+                  className="rounded-md border border-[#12d9f5]/45 bg-[#092136] px-2 py-0.5 text-[10px] font-medium text-[#d8f7ff] hover:border-[#12d9f5]/75 hover:bg-[#0d2c47] cursor-pointer"
+                >
+                  Stop
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancelVoice}
+                  aria-label="Cancel recording"
+                  className="rounded-md border border-slate-700/70 px-2 py-0.5 text-[10px] text-[#8d9bb5] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {voiceStatus === 'transcribing' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-2 rounded-lg border border-[#12d9f5]/35 bg-[#092136]/80 px-3 py-1.5 text-[11px] text-[#d8f7ff]"
+            >
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-[#12d9f5] animate-pulse shrink-0" />
+                <span>Transcribing audio...</span>
+              </div>
+              {onCancelVoice && (
+                <button
+                  type="button"
+                  onClick={onCancelVoice}
+                  aria-label="Cancel transcription"
+                  className="rounded-md border border-slate-700/70 px-2 py-0.5 text-[10px] text-[#8d9bb5] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          )}
+
           {imageUploadError && (
             <div
               role="alert"
@@ -313,6 +407,42 @@ export function MessageInput({
           aria-label="Message input"
           className="flex-1 resize-none bg-transparent text-sm text-[#f2f6ff] placeholder:text-[#8d9bb5]/75 focus:outline-none leading-5 max-h-28 py-1"
         />
+
+        {onStartVoice && (
+          <button
+            type="button"
+            onClick={voiceStatus === 'recording' ? onStopVoice : onStartVoice}
+            disabled={disabled || isGenerating || voiceStatus === 'transcribing'}
+            aria-label={
+              voiceStatus === 'recording' ? 'Stop voice recording' : 'Start voice input'
+            }
+            title={
+              voiceStatus === 'recording'
+                ? 'Stop and transcribe recording'
+                : 'Voice input (max 2 min)'
+            }
+            className={`shrink-0 h-8 w-8 rounded-lg flex items-center justify-center transition-colors disabled:opacity-40 cursor-pointer ${
+              voiceStatus === 'recording'
+                ? 'bg-rose-500/20 border border-rose-400/55 text-rose-300 animate-pulse'
+                : 'text-[#8d9bb5] hover:text-[#12d9f5] hover:bg-slate-800/55'
+            }`}
+          >
+            <svg
+              className="h-4 w-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </button>
+        )}
 
         {isGenerating ? (
           <button
