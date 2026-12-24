@@ -1,12 +1,13 @@
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { ChatArea } from './components/ChatArea/ChatArea'
 import { MessageInput } from './components/MessageInput/MessageInput'
-import { AuthScreen } from './components/Auth/AuthScreen'
-import { MemoryModal } from './components/Memory/MemoryModal'
-import { DocumentsModal } from './components/Documents/DocumentsModal'
 import { useMediaAttachments } from './hooks/useMediaAttachments'
+
+const LazyAuthScreen = lazy(() => import('./components/Auth/AuthScreen'))
+const LazyMemoryModal = lazy(() => import('./components/Memory/MemoryModal'))
+const LazyDocumentsModal = lazy(() => import('./components/Documents/DocumentsModal'))
 import { useSpeechSynthesis } from './hooks/useSpeechSynthesis'
 import { useVoiceRecorder } from './hooks/useVoiceRecorder'
 import { API_ENDPOINTS } from './lib/config'
@@ -1416,7 +1417,20 @@ function App() {
   }
 
   if (!session) {
-    return <AuthScreen />
+    return (
+      <Suspense
+        fallback={
+          <div className="h-screen w-screen overflow-hidden bg-[#020611] text-[#8d9bb5] flex items-center justify-center">
+            <div className="flex items-center gap-2.5 text-sm">
+              <span className="h-2 w-2 rounded-full bg-[#12d9f5] shadow-[0_0_10px_#12d9f5] animate-pulse" />
+              <span>Loading sign in...</span>
+            </div>
+          </div>
+        }
+      >
+        <LazyAuthScreen />
+      </Suspense>
+    )
   }
 
   return (
@@ -1521,21 +1535,29 @@ function App() {
         />
       </main>
 
-      <DocumentsModal
-        isOpen={isDocumentsOpen}
-        onClose={() => setIsDocumentsOpen(false)}
-        onDocumentDeleted={handleDocumentDeleted}
-        refreshTrigger={documentsRefreshTick}
-      />
+      {isDocumentsOpen && (
+        <Suspense fallback={null}>
+          <LazyDocumentsModal
+            isOpen={isDocumentsOpen}
+            onClose={() => setIsDocumentsOpen(false)}
+            onDocumentDeleted={handleDocumentDeleted}
+            refreshTrigger={documentsRefreshTick}
+          />
+        </Suspense>
+      )}
 
-      <MemoryModal
-        isOpen={isMemoryOpen}
-        onClose={() => setIsMemoryOpen(false)}
-        useMemory={useMemory}
-        onToggleMemory={setUseMemory}
-        useRetrieval={useRetrieval}
-        onToggleRetrieval={setUseRetrieval}
-      />
+      {isMemoryOpen && (
+        <Suspense fallback={null}>
+          <LazyMemoryModal
+            isOpen={isMemoryOpen}
+            onClose={() => setIsMemoryOpen(false)}
+            useMemory={useMemory}
+            onToggleMemory={setUseMemory}
+            useRetrieval={useRetrieval}
+            onToggleRetrieval={setUseRetrieval}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }
