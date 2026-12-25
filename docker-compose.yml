@@ -3,12 +3,13 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: nexus-ai-backend:phase12-3
+    image: nexus-ai-backend:${IMAGE_TAG:-phase12-3}
     container_name: nexus-ai-backend
     restart: unless-stopped
-    # Runtime secrets loaded from backend/.env (never copied into image layers)
+    # Runtime secrets loaded from backend/.env when present (never copied into image layers)
     env_file:
-      - ./backend/.env
+      - path: ./backend/.env
+        required: false
     environment:
       SUPABASE_URL: ${SUPABASE_URL:-${VITE_SUPABASE_URL}}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-${VITE_SUPABASE_ANON_KEY}}
@@ -23,7 +24,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).read()",
+          "import os, urllib.request; port = os.getenv('PORT', '8000'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=4).read()",
         ]
       interval: 15s
       timeout: 5s
@@ -40,11 +41,11 @@ services:
         VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
         # Always use single-origin Nginx proxy inside Docker Compose
         VITE_API_BASE_URL: /api
-    image: nexus-ai-frontend:phase12-3
+    image: nexus-ai-frontend:${IMAGE_TAG:-phase12-3}
     container_name: nexus-ai-frontend
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5173:80"
+      - "${FRONTEND_BIND:-127.0.0.1:5173}:80"
     depends_on:
       backend:
         condition: service_healthy
