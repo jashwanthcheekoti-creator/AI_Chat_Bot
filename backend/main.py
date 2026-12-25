@@ -209,9 +209,21 @@ def _parse_cors_origins(raw_value: str | None) -> list[str]:
     return origins
 
 
-CORS_ALLOW_ORIGINS = _parse_cors_origins(os.getenv("CORS_ALLOW_ORIGINS"))
+def _parse_bool_env(raw_value: str | None, *, default: bool = False) -> bool:
+    if raw_value is None:
+        return default
+    return raw_value.strip().lower() in ("1", "true", "yes", "on")
 
-app = FastAPI()
+
+CORS_ALLOW_ORIGINS = _parse_cors_origins(os.getenv("CORS_ALLOW_ORIGINS"))
+# Fail closed: /docs, /redoc, and /openapi.json are disabled unless explicitly enabled.
+ENABLE_API_DOCS = _parse_bool_env(os.getenv("ENABLE_API_DOCS"), default=False)
+
+app = FastAPI(
+    docs_url="/docs" if ENABLE_API_DOCS else None,
+    redoc_url="/redoc" if ENABLE_API_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
+)
 
 app.add_middleware(
     CORSMiddleware,
