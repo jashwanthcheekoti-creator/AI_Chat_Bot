@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-ssr
+backend
+supabase
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+*.md
+Dockerfile*
+docker-compose*.yml
+.vscode
+.idea
+.DS_Store

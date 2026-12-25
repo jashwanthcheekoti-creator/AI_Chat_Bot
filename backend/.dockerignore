@@ -1,0 +1,13 @@
+.venv
+__pycache__
+*.py[cod]
+*$py.class
+.env
+.env.*
+!.env.example
+test_*.py
+*.log
+Dockerfile*
+.git
+.gitignore
+.DS_Store
