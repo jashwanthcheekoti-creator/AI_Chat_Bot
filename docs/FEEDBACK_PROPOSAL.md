@@ -1,12 +1,14 @@
 # Nexus AI — Zero-Cost Feedback Mechanism Proposal *(Design Only — Not Implemented)*
 
 **Target Cost:** ₹0/month  
-**Status:** Awaiting owner approval (Option A vs. Option B) before any code or schema change.
+**Status:** **`APPROVED (Option A)`** — Implemented locally in `src/components/Sidebar/Sidebar.jsx` (not yet committed or deployed).
+
+**Selected Implementation:** Standalone **Feedback** link above the static `Settings` button (`src/components/Sidebar/Sidebar.jsx`) pointing to the public GitHub Issues page (`https://github.com/jashwanthcheekoti-creator/AI_Chat_Bot/issues/new`, `target="_blank" rel="noopener noreferrer"`). Zero DB tables, zero backend endpoints, zero spam risk, ₹0/month.
 
 ---
 
 ## 1. UI Placement
-Add a subtle **"Feedback"** button in the Sidebar footer (beside Settings / Sign out) opening a compact dark-themed modal matching the existing `MemoryModal` and `DocumentsModal` style.
+Add a subtle **"Feedback"** link/button in the Sidebar footer above the currently static `Settings` button (`src/components/Sidebar/Sidebar.jsx:296`, beside `Sign out`). For Option A this is a simple external link (`GitHub Issues` or `mailto:`); for Option B it opens a compact dark-themed modal matching `MemoryModal` and `DocumentsModal`.
 
 ## 2. Feedback Categories
 - `bug` — Bug / Broken Behavior

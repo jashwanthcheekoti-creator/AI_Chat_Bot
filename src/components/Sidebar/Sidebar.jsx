@@ -293,6 +293,28 @@ export function Sidebar({
           </button>
         )}
 
+        <a
+          href="https://github.com/jashwanthcheekoti-creator/AI_Chat_Bot/issues/new"
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => onClose?.()}
+          className="w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-[#8d9bb5] transition-colors hover:bg-slate-800/50 hover:text-[#f2f6ff] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/40 cursor-pointer"
+        >
+          <svg
+            className="h-3.5 w-3.5 text-[#8d9bb5] shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Feedback</span>
+        </a>
+
         <button
           type="button"
           className="w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-[#8d9bb5] transition-colors hover:bg-slate-800/50 hover:text-[#f2f6ff] focus:outline-none focus:ring-1 focus:ring-[#12d9f5]/40 cursor-pointer"
