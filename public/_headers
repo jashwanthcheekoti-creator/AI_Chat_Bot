@@ -2,6 +2,7 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
   Referrer-Policy: strict-origin-when-cross-origin
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://ecehrkhuwbcpobpjhavu.supabase.co; connect-src 'self' https://ecehrkhuwbcpobpjhavu.supabase.co https://nexus-ai-backend-ddn2.onrender.com; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'
 
 /
   Cache-Control: no-cache, no-store, must-revalidate

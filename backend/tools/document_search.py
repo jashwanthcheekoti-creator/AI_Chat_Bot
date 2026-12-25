@@ -231,6 +231,8 @@ def _document_search_handler(
         "results": results,
         "result_count": len(results),
     }
+    if not results:
+        payload_out["message"] = "No matching passages were found in the uploaded document(s)."
     if truncated:
         payload_out["truncated"] = True
     return payload_out

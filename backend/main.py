@@ -1,9 +1,13 @@
 import asyncio
+import contextvars
 import json
 import logging
 import os
 import queue
+import re
 import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -230,12 +234,46 @@ app = FastAPI(
     openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
 )
 
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+
+
+def _resolve_request_id(incoming: str | None) -> str:
+    if isinstance(incoming, str):
+        candidate = incoming.strip()
+        if candidate and _REQUEST_ID_PATTERN.fullmatch(candidate):
+            return candidate
+    return uuid.uuid4().hex
+
+
+@app.middleware("http")
+async def request_correlation_middleware(request: Request, call_next):
+    req_id = _resolve_request_id(request.headers.get("X-Request-ID"))
+    token = request_id_ctx.set(req_id)
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        logging.info(
+            "req_id=%s method=%s path=%s status=%s duration_ms=%s",
+            req_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+        return response
+    finally:
+        request_id_ctx.reset(token)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGINS,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
-    expose_headers=["Retry-After"],
+    allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+    expose_headers=["Retry-After", "X-Request-ID"],
 )
 
 
@@ -1414,6 +1452,7 @@ def _run_producer_to_queue(
     event_queue: queue.Queue,
     cancel_event: threading.Event,
     put_timeout_seconds: float = SSE_PUT_TIMEOUT_SECONDS,
+    req_id: str = "-",
 ) -> None:
     """
     Synchronously drain `event_iter_factory()` into a bounded queue with
@@ -1439,7 +1478,7 @@ def _run_producer_to_queue(
         if not cancel_event.is_set():
             _enqueue((_SSE_STREAM_DONE, None))
     except Exception:
-        logging.exception("Gemini streaming failed.")
+        logging.exception("req_id=%s Gemini streaming failed.", req_id)
         if not cancel_event.is_set():
             _enqueue((_SSE_STREAM_ERROR, _SSE_GENERIC_ERROR_MESSAGE))
 
@@ -1449,6 +1488,7 @@ async def _consume_event_queue(
     cancel_event: threading.Event,
     is_disconnected,
     poll_interval_seconds: float = SSE_POLL_INTERVAL_SECONDS,
+    req_id: str = "-",
 ):
     """
     Async consumer yielding `(event_type, payload)` without blocking the
@@ -1460,7 +1500,7 @@ async def _consume_event_queue(
         while True:
             if await is_disconnected():
                 cancel_event.set()
-                logging.info("Client disconnected; stopping agent stream.")
+                logging.info("req_id=%s Client disconnected; stopping agent stream.", req_id)
                 return
 
             try:
@@ -1543,6 +1583,8 @@ async def stream_message(
             exclude_tools=ctx["exclude_tools"],
         )
 
+    req_id = request_id_ctx.get()
+
     async def generate():
         event_queue: queue.Queue = queue.Queue(maxsize=SSE_EVENT_QUEUE_MAXSIZE)
         saw_error = False
@@ -1560,6 +1602,7 @@ async def stream_message(
             worker = threading.Thread(
                 target=_run_producer_to_queue,
                 args=(_start_agent_iter, event_queue, cancel_event),
+                kwargs={"req_id": req_id},
                 name="nexus-sse-producer",
                 daemon=True,
             )
@@ -1569,6 +1612,7 @@ async def stream_message(
                 event_queue,
                 cancel_event,
                 raw_request.is_disconnected,
+                req_id=req_id,
             ):
                 if event_type == "error":
                     saw_error = True
@@ -1576,7 +1620,7 @@ async def stream_message(
 
             completed = not saw_error and not cancel_event.is_set()
         except Exception:
-            logging.exception("Gemini streaming failed.")
+            logging.exception("req_id=%s Gemini streaming failed.", req_id)
             cancel_event.set()
             yield create_event(
                 "error",

@@ -329,6 +329,8 @@ export function MessageInput({
           <>
             <input
               ref={fileInputRef}
+              id="nexus-document-upload"
+              name="documents"
               type="file"
               multiple
               accept={ALLOWED_DOCUMENT_ACCEPT}
@@ -364,6 +366,8 @@ export function MessageInput({
           <>
             <input
               ref={imageInputRef}
+              id="nexus-image-upload"
+              name="images"
               type="file"
               multiple
               accept={ALLOWED_IMAGE_ACCEPT}
@@ -398,6 +402,8 @@ export function MessageInput({
         )}
 
         <textarea
+          id="nexus-message-input"
+          name="message"
           rows={1}
           value={text}
           onChange={handleChange}
