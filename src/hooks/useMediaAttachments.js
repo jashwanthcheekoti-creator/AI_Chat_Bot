@@ -199,6 +199,12 @@ export function useMediaAttachments(activeChatId) {
     [activeChatId, setErrorForKey],
   )
 
+  const revokePreviewUrl = useCallback((url) => {
+    if (!url || typeof url !== 'string') return
+    URL.revokeObjectURL(url)
+    previewUrlsRef.current.delete(url)
+  }, [])
+
   const clearAll = useCallback(() => {
     for (const url of previewUrlsRef.current) {
       URL.revokeObjectURL(url)
@@ -225,6 +231,7 @@ export function useMediaAttachments(activeChatId) {
     clearPendingForChat,
     dismissError,
     clearAll,
+    revokePreviewUrl,
     getPendingForChat,
   }
 }

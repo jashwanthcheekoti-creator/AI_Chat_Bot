@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import queue
 import threading
 from pathlib import Path
 from typing import Literal
@@ -46,7 +47,11 @@ from media.audio import (
     AudioValidationError,
     validate_audio_bytes,
 )
-from media.images import ImageValidationError, process_image_bytes
+from media.images import (
+    ImageProcessingBusyError,
+    ImageValidationError,
+    process_image_bytes,
+)
 from media_service import (
     ALLOWED_IMAGE_EXTENSIONS,
     MAX_IMAGE_BYTES,
@@ -313,6 +318,19 @@ def _validate_media_ids(raw_ids: list[str] | None) -> list[str]:
     return deduped
 
 
+def _sanitized_502(context: str, err: Exception, detail: str) -> HTTPException:
+    logging.warning("%s failed (%s).", context, type(err).__name__)
+    return HTTPException(status_code=502, detail=detail)
+
+
+def _image_busy_http_exception() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail="Image processing is temporarily busy. Please retry in a few seconds.",
+        headers={"Retry-After": "5"},
+    )
+
+
 def _load_turn_image_parts(
     *,
     media_ids: list[str],
@@ -338,7 +356,11 @@ def _load_turn_image_parts(
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
         except MediaStoreError as err:
-            raise HTTPException(status_code=502, detail=str(err)) from err
+            raise _sanitized_502(
+                "Load media asset metadata",
+                err,
+                "Media storage is temporarily unavailable.",
+            ) from err
 
         if is_cancelled and is_cancelled():
             return []
@@ -369,7 +391,11 @@ def _load_turn_image_parts(
         except LookupError as err:
             raise HTTPException(status_code=404, detail="Media asset not found.") from err
         except MediaStoreError as err:
-            raise HTTPException(status_code=502, detail=str(err)) from err
+            raise _sanitized_502(
+                "Download media storage object",
+                err,
+                "Media storage is temporarily unavailable.",
+            ) from err
 
         if is_cancelled and is_cancelled():
             return []
@@ -379,6 +405,8 @@ def _load_turn_image_parts(
                 raw_bytes,
                 declared_mime_type=asset.get("mime_type"),
             )
+        except ImageProcessingBusyError as err:
+            raise _image_busy_http_exception() from err
         except ImageValidationError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
 
@@ -698,7 +726,11 @@ def add_memory(
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
     except Exception as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Create memory",
+            err,
+            "Unable to save memory right now.",
+        ) from err
 
 
 @app.patch("/memories/{memory_id}")
@@ -720,7 +752,11 @@ def edit_memory(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except Exception as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Update memory",
+            err,
+            "Unable to update memory right now.",
+        ) from err
 
 
 @app.delete("/memories/{memory_id}")
@@ -734,7 +770,11 @@ def remove_memory(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except Exception as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Delete memory",
+            err,
+            "Unable to delete memory right now.",
+        ) from err
 
 
 # --------------------------------------------------
@@ -820,7 +860,11 @@ async def upload_document(
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
     except DocumentStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Create document record",
+            err,
+            "Document storage is temporarily unavailable.",
+        ) from err
 
     doc_id = created_doc["id"]
     try:
@@ -853,7 +897,11 @@ async def upload_document(
                 status_code=502,
                 detail="Document upload failed and automatic cleanup could not be completed.",
             ) from err
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Finalize document upload",
+            err,
+            "Document storage is temporarily unavailable.",
+        ) from err
 
     return {"document": ready_doc}
 
@@ -871,7 +919,11 @@ def get_documents(
         )
         return {"documents": documents}
     except DocumentStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "List documents",
+            err,
+            "Document storage is temporarily unavailable.",
+        ) from err
 
 
 @app.get("/documents/{document_id}")
@@ -890,7 +942,11 @@ def get_document_metadata(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except DocumentStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Get document metadata",
+            err,
+            "Document storage is temporarily unavailable.",
+        ) from err
 
 
 @app.delete("/documents/{document_id}")
@@ -909,7 +965,11 @@ def remove_document(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except DocumentStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Delete document",
+            err,
+            "Document storage is temporarily unavailable.",
+        ) from err
 
 
 # --------------------------------------------------
@@ -985,10 +1045,16 @@ async def upload_media(
             data=bytes(chunks_buffer),
             conversation_id=parsed_conv_id,
         )
+    except ImageProcessingBusyError as err:
+        raise _image_busy_http_exception() from err
     except (ImageValidationError, ValueError) as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
     except MediaStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Upload media asset",
+            err,
+            "Media storage is temporarily unavailable.",
+        ) from err
 
     return {"media": _safe_media_metadata(asset)}
 
@@ -1006,7 +1072,11 @@ def get_media_list(
         )
         return {"media": [_safe_media_metadata(a) for a in assets]}
     except MediaStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "List media assets",
+            err,
+            "Media storage is temporarily unavailable.",
+        ) from err
 
 
 @app.get("/media/{media_id}")
@@ -1025,7 +1095,11 @@ def get_media_metadata(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except MediaStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Get media metadata",
+            err,
+            "Media storage is temporarily unavailable.",
+        ) from err
 
 
 @app.get("/media/{media_id}/url")
@@ -1056,7 +1130,11 @@ def get_media_signed_url(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except MediaStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Create signed media URL",
+            err,
+            "Media storage is temporarily unavailable.",
+        ) from err
 
 
 @app.delete("/media/{media_id}")
@@ -1078,9 +1156,17 @@ def remove_media(
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except MediaPartialDeleteError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Partial media delete",
+            err,
+            "Image object was removed from storage, but metadata cleanup failed. Please retry deletion.",
+        ) from err
     except MediaStoreError as err:
-        raise HTTPException(status_code=502, detail=str(err)) from err
+        raise _sanitized_502(
+            "Delete media asset",
+            err,
+            "Media storage is temporarily unavailable. Please retry deletion.",
+        ) from err
 
 
 # --------------------------------------------------
@@ -1315,6 +1401,88 @@ def receive_message(
 # 10. Streaming chat endpoint
 # --------------------------------------------------
 
+SSE_EVENT_QUEUE_MAXSIZE = 32
+SSE_PUT_TIMEOUT_SECONDS = 0.25
+SSE_POLL_INTERVAL_SECONDS = 0.05
+_SSE_STREAM_DONE = object()
+_SSE_STREAM_ERROR = object()
+_SSE_GENERIC_ERROR_MESSAGE = "The AI service could not generate a response."
+
+
+def _run_producer_to_queue(
+    event_iter_factory,
+    event_queue: queue.Queue,
+    cancel_event: threading.Event,
+    put_timeout_seconds: float = SSE_PUT_TIMEOUT_SECONDS,
+) -> None:
+    """
+    Synchronously drain `event_iter_factory()` into a bounded queue with
+    timeout-aware backpressure and cooperative cancellation.
+    """
+    def _enqueue(item) -> bool:
+        while not cancel_event.is_set():
+            try:
+                event_queue.put(item, timeout=put_timeout_seconds)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    try:
+        if cancel_event.is_set():
+            return
+        for event_type, payload in event_iter_factory():
+            if cancel_event.is_set():
+                return
+            if not _enqueue((event_type, payload)):
+                return
+        if not cancel_event.is_set():
+            _enqueue((_SSE_STREAM_DONE, None))
+    except Exception:
+        logging.exception("Gemini streaming failed.")
+        if not cancel_event.is_set():
+            _enqueue((_SSE_STREAM_ERROR, _SSE_GENERIC_ERROR_MESSAGE))
+
+
+async def _consume_event_queue(
+    event_queue: queue.Queue,
+    cancel_event: threading.Event,
+    is_disconnected,
+    poll_interval_seconds: float = SSE_POLL_INTERVAL_SECONDS,
+):
+    """
+    Async consumer yielding `(event_type, payload)` without blocking the
+    event loop. Periodically checks disconnect even while the producer is silent.
+    Returns `(completed_cleanly: bool)` via caller state or finishes cleanly.
+    """
+    finished_cleanly = False
+    try:
+        while True:
+            if await is_disconnected():
+                cancel_event.set()
+                logging.info("Client disconnected; stopping agent stream.")
+                return
+
+            try:
+                item = event_queue.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(poll_interval_seconds)
+                continue
+
+            event_type, payload = item
+            if event_type is _SSE_STREAM_DONE:
+                finished_cleanly = True
+                return
+            if event_type is _SSE_STREAM_ERROR:
+                finished_cleanly = True
+                yield ("error", {"message": payload})
+                return
+            yield (event_type, payload)
+    finally:
+        if not finished_cleanly:
+            cancel_event.set()
+
+
 @app.post("/chat/stream")
 async def stream_message(
     request: ChatRequest,
@@ -1342,7 +1510,16 @@ async def stream_message(
             cancel_event.set()
             return StreamingResponse(iter(()), media_type="text/event-stream")
 
-    ctx = _prepare_context(request, user, image_part_count=len(image_parts))
+    ctx = await asyncio.to_thread(
+        _prepare_context,
+        request,
+        user,
+        image_part_count=len(image_parts),
+    )
+    if await raw_request.is_disconnected():
+        cancel_event.set()
+        return StreamingResponse(iter(()), media_type="text/event-stream")
+
     gemini_contents = build_gemini_contents(
         ctx["selected_context"],
         image_parts=image_parts,
@@ -1351,7 +1528,27 @@ async def stream_message(
     def create_event(event_type, payload):
         return f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
 
+    def _start_agent_iter():
+        return run_agent_stream(
+            client=client,
+            model=GEMINI_MODEL,
+            contents=gemini_contents,
+            system_instruction=ctx["assembled_instruction"],
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+            input_budget_tokens=INPUT_TOKEN_BUDGET,
+            registry=tool_registry,
+            executor=tool_executor,
+            is_cancelled=cancel_event.is_set,
+            execution_context=ctx["execution_context"],
+            exclude_tools=ctx["exclude_tools"],
+        )
+
     async def generate():
+        event_queue: queue.Queue = queue.Queue(maxsize=SSE_EVENT_QUEUE_MAXSIZE)
+        saw_error = False
+        completed = False
+        worker: threading.Thread | None = None
+
         try:
             if await raw_request.is_disconnected():
                 cancel_event.set()
@@ -1360,43 +1557,47 @@ async def stream_message(
             if ctx["memory_saved_event"]:
                 yield create_event("memory_saved", ctx["memory_saved_event"])
 
-            for event_type, payload in run_agent_stream(
-                client=client,
-                model=GEMINI_MODEL,
-                contents=gemini_contents,
-                system_instruction=ctx["assembled_instruction"],
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-                input_budget_tokens=INPUT_TOKEN_BUDGET,
-                registry=tool_registry,
-                executor=tool_executor,
-                is_cancelled=cancel_event.is_set,
-                execution_context=ctx["execution_context"],
-                exclude_tools=ctx["exclude_tools"],
+            worker = threading.Thread(
+                target=_run_producer_to_queue,
+                args=(_start_agent_iter, event_queue, cancel_event),
+                name="nexus-sse-producer",
+                daemon=True,
+            )
+            worker.start()
+
+            async for event_type, payload in _consume_event_queue(
+                event_queue,
+                cancel_event,
+                raw_request.is_disconnected,
             ):
-                if await raw_request.is_disconnected():
-                    cancel_event.set()
-                    logging.info("Client disconnected; stopping agent stream.")
-                    return
+                if event_type == "error":
+                    saw_error = True
                 yield create_event(event_type, payload)
 
-            if (
-                not cancel_event.is_set()
-                and request.conversation_id is not None
-                and ctx["dropped_turns"]
-            ):
-                background_tasks.add_task(
-                    _maybe_update_summary_background,
-                    user["token"],
-                    request.conversation_id,
-                    ctx["summary_text"],
-                    ctx["summary_upto_id"],
-                    ctx["dropped_turns"],
-                )
+            completed = not saw_error and not cancel_event.is_set()
         except Exception:
             logging.exception("Gemini streaming failed.")
+            cancel_event.set()
             yield create_event(
                 "error",
-                {"message": "The AI service could not generate a response."},
+                {"message": _SSE_GENERIC_ERROR_MESSAGE},
+            )
+        finally:
+            if not completed:
+                cancel_event.set()
+
+        if (
+            completed
+            and request.conversation_id is not None
+            and ctx["dropped_turns"]
+        ):
+            background_tasks.add_task(
+                _maybe_update_summary_background,
+                user["token"],
+                request.conversation_id,
+                ctx["summary_text"],
+                ctx["summary_upto_id"],
+                ctx["dropped_turns"],
             )
 
     return StreamingResponse(

@@ -183,20 +183,31 @@ function App() {
   const [useRetrieval, setUseRetrieval] = useState(true)
   const [memoryNotice, setMemoryNotice] = useState('')
   const [orbActivity, setOrbActivity] = useState('idle')
+  const [showWakeHint, setShowWakeHint] = useState(false)
 
   const abortControllerRef = useRef(null)
+  const wakeHintTimerRef = useRef(null)
   const conversationIdRef = useRef(0)
   const activeStreamMsgRef = useRef(null)
   const userId = session?.user?.id ?? null
   const userEmail = session?.user?.email ?? ''
   const dbLoading = Boolean(userId && loadedUserId !== userId)
 
+  const clearWakeHint = useCallback(() => {
+    if (wakeHintTimerRef.current !== null) {
+      window.clearTimeout(wakeHintTimerRef.current)
+      wakeHintTimerRef.current = null
+    }
+    setShowWakeHint(false)
+  }, [])
+
   const clearPendingTimers = useCallback(() => {
+    clearWakeHint()
     if (abortControllerRef.current !== null) {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
     }
-  }, [])
+  }, [clearWakeHint])
 
   useEffect(() => {
     return () => {
@@ -251,11 +262,16 @@ function App() {
 
     const loadConversations = async () => {
       try {
-        const remoteConversations = await fetchUserConversations(userId)
+        let mediaLoadWarning = ''
+        const remoteConversations = await fetchUserConversations(userId, {
+          onMediaError: (message) => {
+            mediaLoadWarning = message
+          },
+        })
         if (isCancelled) return
         setConversations(remoteConversations)
         setActiveChatId(loadStoredActiveChatId(userId, remoteConversations))
-        setDbError('')
+        setDbError(mediaLoadWarning)
       } catch (error) {
         if (isCancelled) return
         const cached = loadStoredConversations(userId)
@@ -334,6 +350,11 @@ function App() {
     mediaIds = null,
   }) => {
     setOrbActivity('thinking')
+    clearWakeHint()
+    wakeHintTimerRef.current = window.setTimeout(() => {
+      wakeHintTimerRef.current = null
+      setShowWakeHint(true)
+    }, 5000)
 
     const controller = new AbortController()
     abortControllerRef.current = controller
@@ -415,6 +436,8 @@ function App() {
 
         const parsedEvent = parseSSEEvent(rawEvent)
         if (!parsedEvent) return
+
+        clearWakeHint()
 
         if (parsedEvent.event === 'tool_start') {
           if (
@@ -870,6 +893,7 @@ function App() {
 
       setOrbActivity('idle')
     } finally {
+      clearWakeHint()
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null
       }
@@ -1139,6 +1163,47 @@ function App() {
     })
   }
 
+  const revokeMessageBlobPreviews = useCallback(
+    (messagesToClean, { retainedMessages = [], keepPendingChatId = null } = {}) => {
+      if (!Array.isArray(messagesToClean) || messagesToClean.length === 0) return
+
+      const retainedUrls = new Set()
+      for (const msg of retainedMessages) {
+        for (const item of msg?.media ?? []) {
+          if (item?.previewUrl && item.previewUrl.startsWith('blob:')) {
+            retainedUrls.add(item.previewUrl)
+          }
+        }
+      }
+
+      if (keepPendingChatId !== null && keepPendingChatId !== undefined) {
+        for (const item of mediaAttachments.getPendingForChat(keepPendingChatId)) {
+          if (item?.previewUrl && item.previewUrl.startsWith('blob:')) {
+            retainedUrls.add(item.previewUrl)
+          }
+        }
+        for (const item of mediaAttachments.currentUploading ?? []) {
+          if (item?.previewUrl && item.previewUrl.startsWith('blob:')) {
+            retainedUrls.add(item.previewUrl)
+          }
+        }
+      }
+
+      for (const msg of messagesToClean) {
+        for (const item of msg?.media ?? []) {
+          if (
+            item?.previewUrl &&
+            item.previewUrl.startsWith('blob:') &&
+            !retainedUrls.has(item.previewUrl)
+          ) {
+            mediaAttachments.revokePreviewUrl(item.previewUrl)
+          }
+        }
+      }
+    },
+    [mediaAttachments],
+  )
+
   const handleEditMessage = async (userMessageId, rawContent) => {
     const content = rawContent.trim()
     if (!content || !activeConversation || orbActivity !== 'idle') return
@@ -1149,6 +1214,7 @@ function App() {
     if (targetIndex === -1) return
 
     const targetChatId = activeConversation.id
+    const removedMessages = activeConversation.messages.slice(targetIndex + 1)
     const truncatedHistory = activeConversation.messages
       .slice(0, targetIndex + 1)
       .map((msg) =>
@@ -1184,6 +1250,10 @@ function App() {
           : conv,
       ),
     )
+    revokeMessageBlobPreviews(removedMessages, {
+      retainedMessages: truncatedHistory,
+      keepPendingChatId: targetChatId,
+    })
 
     const editedTargetMsg = truncatedHistory[truncatedHistory.length - 1]
     const editMediaIds = Array.isArray(editedTargetMsg?.media)
@@ -1343,6 +1413,12 @@ function App() {
       setOrbActivity('idle')
       setActiveChatId(null)
     }
+
+    const deletedConv = conversations.find((conv) => conv.id === chatId)
+    if (deletedConv) {
+      revokeMessageBlobPreviews(deletedConv.messages)
+    }
+    mediaAttachments.clearPendingForChat(chatId, { revokePreviews: true })
     setConversations((prev) => prev.filter((conv) => conv.id !== chatId))
   }
 
@@ -1504,6 +1580,16 @@ function App() {
           onResumeSpeech={speech.resume}
           onStopSpeech={speech.stop}
         />
+        {showWakeHint && orbActivity === 'thinking' && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-auto mb-1 flex items-center justify-center gap-2 text-[11px] text-[#8d9bb5]"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[#12d9f5]/80 animate-pulse" />
+            <span>Waking up Nexus AI...</span>
+          </div>
+        )}
         <MessageInput
           value={composerText}
           onChange={setComposerText}

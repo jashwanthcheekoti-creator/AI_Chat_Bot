@@ -12,7 +12,7 @@ function toNumericId(id) {
  * Load all conversations owned by the authenticated user along with
  * their ordered messages. Enforces user scoping alongside Postgres RLS.
  */
-export async function fetchUserConversations(userId) {
+export async function fetchUserConversations(userId, options = {}) {
   const { data: conversationRows, error: convError } = await supabase
     .from(CONVERSATIONS_TABLE)
     .select('id, created_at, title, user_id')
@@ -44,28 +44,36 @@ export async function fetchUserConversations(userId) {
   const mediaByMessageId = new Map()
 
   if (messageIds.length > 0) {
-    const { data: linkRows } = await supabase
+    const { data: linkRows, error: mediaError } = await supabase
       .from('message_media')
       .select('message_id, media_id, sort_order, media_assets(id, filename, mime_type, size_bytes, width, height, status)')
       .in('message_id', messageIds)
       .order('sort_order', { ascending: true })
 
-    for (const row of linkRows ?? []) {
-      const asset = row.media_assets
-      if (!asset?.id) continue
-      const mKey = String(row.message_id)
-      if (!mediaByMessageId.has(mKey)) {
-        mediaByMessageId.set(mKey, [])
+    if (mediaError) {
+      // Do not block conversation loading on media lookup failure, and never expose raw DB internals.
+      console.warn('Unable to load message media associations.')
+      if (typeof options.onMediaError === 'function') {
+        options.onMediaError('Unable to load attached images for some messages.')
       }
-      mediaByMessageId.get(mKey).push({
-        id: asset.id,
-        filename: asset.filename,
-        mime_type: asset.mime_type,
-        size_bytes: asset.size_bytes,
-        width: asset.width,
-        height: asset.height,
-        status: asset.status,
-      })
+    } else {
+      for (const row of linkRows ?? []) {
+        const asset = row.media_assets
+        if (!asset?.id) continue
+        const mKey = String(row.message_id)
+        if (!mediaByMessageId.has(mKey)) {
+          mediaByMessageId.set(mKey, [])
+        }
+        mediaByMessageId.get(mKey).push({
+          id: asset.id,
+          filename: asset.filename,
+          mime_type: asset.mime_type,
+          size_bytes: asset.size_bytes,
+          width: asset.width,
+          height: asset.height,
+          status: asset.status,
+        })
+      }
     }
   }
 
@@ -173,26 +181,69 @@ export async function deleteConversation(userId, conversationId) {
   }
 }
 
+const NON_RETRYABLE_DB_CODES = new Set(['42501', '23503', '22P02', '23514'])
+
 /**
- * Persist ordered message_media associations linking a user message to owned media_assets.
+ * Persist ordered, idempotent message_media associations linking a user message
+ * to owned media_assets with bounded retry on transient failures.
  */
-export async function linkMessageMedia(userId, messageId, mediaIds) {
+export async function linkMessageMedia(userId, messageId, mediaIds, options = {}) {
   const numericMsgId = toNumericId(messageId)
   if (numericMsgId === null || !userId || !Array.isArray(mediaIds) || mediaIds.length === 0) {
-    return
+    return { linked: 0 }
   }
 
-  const rows = mediaIds.map((mediaId, idx) => ({
+  const seen = new Set()
+  const dedupedIds = []
+  for (const mediaId of mediaIds) {
+    if (typeof mediaId !== 'string' || !mediaId || seen.has(mediaId)) continue
+    seen.add(mediaId)
+    dedupedIds.push(mediaId)
+  }
+  if (dedupedIds.length === 0) {
+    return { linked: 0 }
+  }
+
+  const rows = dedupedIds.map((mediaId, idx) => ({
     message_id: numericMsgId,
     media_id: mediaId,
     user_id: userId,
     sort_order: idx,
   }))
 
-  const { error } = await supabase.from('message_media').insert(rows)
-  if (error) {
-    throw new Error(error.message || 'Failed to associate images with message.')
+  const maxAttempts = Number.isInteger(options.maxAttempts) && options.maxAttempts > 0
+    ? options.maxAttempts
+    : 3
+  const baseDelayMs = typeof options.retryDelayMs === 'number' && options.retryDelayMs >= 0
+    ? options.retryDelayMs
+    : 250
+
+  let lastError = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const { error } = await supabase
+      .from('message_media')
+      .upsert(rows, { onConflict: 'message_id,media_id', ignoreDuplicates: true })
+
+    if (!error) {
+      return { linked: rows.length }
+    }
+
+    lastError = error
+    if (error.code && NON_RETRYABLE_DB_CODES.has(String(error.code))) {
+      break
+    }
+
+    if (attempt < maxAttempts && baseDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt))
+    }
   }
+
+  console.warn('Failed to associate attached images with message.')
+  throw new Error(
+    lastError?.code && NON_RETRYABLE_DB_CODES.has(String(lastError.code))
+      ? 'Unable to attach images to this message due to permissions or invalid reference.'
+      : 'Unable to link attached images to message. Please retry.',
+  )
 }
 
 /**

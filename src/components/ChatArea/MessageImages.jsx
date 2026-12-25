@@ -1,23 +1,57 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getMediaSignedUrl } from '../../lib/media'
 
 function MessageImageTile({ item, onOpenPreview }) {
   const [src, setSrc] = useState(item.previewUrl || null)
   const [failed, setFailed] = useState(false)
   const [retried, setRetried] = useState(false)
+  const [loading, setLoading] = useState(!item.previewUrl)
+  const mountedRef = useRef(true)
+  const requestIdRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const fetchSignedUrl = useCallback(async () => {
+    const reqId = ++requestIdRef.current
+    setLoading(true)
+    try {
+      const data = await getMediaSignedUrl(item.id)
+      if (!mountedRef.current || requestIdRef.current !== reqId) return
+      setSrc(data.signed_url)
+      setFailed(false)
+    } catch {
+      if (!mountedRef.current || requestIdRef.current !== reqId) return
+      setFailed(true)
+    } finally {
+      if (mountedRef.current && requestIdRef.current === reqId) {
+        setLoading(false)
+      }
+    }
+  }, [item.id])
 
   useEffect(() => {
     if (item.previewUrl) return undefined
     let active = true
+    const reqId = ++requestIdRef.current
     getMediaSignedUrl(item.id)
       .then((data) => {
-        if (!active) return
+        if (!active || !mountedRef.current || requestIdRef.current !== reqId) return
         setSrc(data.signed_url)
         setFailed(false)
       })
       .catch(() => {
-        if (!active) return
+        if (!active || !mountedRef.current || requestIdRef.current !== reqId) return
         setFailed(true)
+      })
+      .finally(() => {
+        if (active && mountedRef.current && requestIdRef.current === reqId) {
+          setLoading(false)
+        }
       })
     return () => {
       active = false
@@ -25,34 +59,42 @@ function MessageImageTile({ item, onOpenPreview }) {
   }, [item.id, item.previewUrl])
 
   const handleImgError = () => {
-    // Attempt one silent signed-URL refresh if expired; otherwise show unavailable state
+    // Attempt one silent signed-URL refresh if expired; otherwise show unavailable + retry
     if (!retried) {
       setRetried(true)
-      getMediaSignedUrl(item.id)
-        .then((data) => {
-          setSrc(data.signed_url)
-          setFailed(false)
-        })
-        .catch(() => {
-          setFailed(true)
-        })
+      fetchSignedUrl()
     } else {
       setFailed(true)
+      setLoading(false)
     }
+  }
+
+  const handleManualRetry = () => {
+    setRetried(false)
+    setFailed(false)
+    setSrc(null)
+    fetchSignedUrl()
   }
 
   if (failed) {
     return (
       <div
-        className="h-24 w-28 rounded-lg border border-slate-700/70 bg-[#050d20] flex flex-col items-center justify-center gap-1 px-2 text-center"
+        className="h-24 w-28 rounded-lg border border-slate-700/70 bg-[#050d20] flex flex-col items-center justify-center gap-1.5 px-2 text-center"
         title={item.filename || 'Image unavailable'}
       >
         <span className="text-[10px] text-[#8d9bb5]">Image unavailable</span>
+        <button
+          type="button"
+          onClick={handleManualRetry}
+          className="rounded border border-[#12d9f5]/40 px-2 py-0.5 text-[10px] text-[#d8f7ff] hover:border-[#12d9f5] hover:bg-[#12d9f5]/10 transition-colors cursor-pointer"
+        >
+          Retry
+        </button>
       </div>
     )
   }
 
-  if (!src) {
+  if (loading || !src) {
     return (
       <div className="h-24 w-28 rounded-lg border border-slate-800/70 bg-[#050d20] animate-pulse" />
     )
@@ -94,7 +136,7 @@ export function MessageImages({ media = [] }) {
       <div className="mb-2 flex flex-wrap gap-2">
         {media.map((item) => (
           <MessageImageTile
-            key={item.id}
+            key={`${item.id}:${item.previewUrl || ''}`}
             item={item}
             onOpenPreview={setPreview}
           />

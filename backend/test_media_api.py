@@ -288,7 +288,7 @@ def test_storage_timeout_and_malformed_response():
             ),
             502,
         )
-        assert "timed out" in err.detail.lower()
+        assert err.detail == "Media storage is temporarily unavailable."
 
     # Malformed Supabase DB JSON response
     with patch.object(media_store.requests, "get", return_value=_make_response(200, raw_text="{bad")):

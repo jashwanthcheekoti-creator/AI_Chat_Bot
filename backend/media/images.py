@@ -1,4 +1,5 @@
 import io
+import threading
 import warnings
 from dataclasses import dataclass
 
@@ -7,6 +8,10 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 DEFAULT_MAX_DIMENSION = 1536
 DEFAULT_MAX_PIXELS = 25_000_000  # 25 megapixels
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+IMAGE_PROCESSING_CONCURRENCY = 2
+IMAGE_PROCESSING_QUEUE_TIMEOUT_SECONDS = 15.0
+
+_IMAGE_PROCESSING_SEMAPHORE = threading.BoundedSemaphore(IMAGE_PROCESSING_CONCURRENCY)
 
 SUPPORTED_FORMATS = {"JPEG", "PNG", "WEBP"}
 SUPPORTED_INPUT_MIMES = {"image/jpeg", "image/png", "image/webp"}
@@ -17,6 +22,10 @@ Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_PIXELS
 
 class ImageValidationError(ValueError):
     """Raised when uploaded image bytes fail security, format, or integrity checks."""
+
+
+class ImageProcessingBusyError(RuntimeError):
+    """Raised when image processing capacity is temporarily saturated."""
 
 
 @dataclass(frozen=True)
@@ -91,11 +100,14 @@ def process_image_bytes(
     max_bytes: int = MAX_IMAGE_BYTES,
     max_dimension: int = DEFAULT_MAX_DIMENSION,
     max_pixels: int = DEFAULT_MAX_PIXELS,
+    queue_timeout_seconds: float = IMAGE_PROCESSING_QUEUE_TIMEOUT_SECONDS,
 ) -> ProcessedImage:
     """
     Validate, orient, resize (max 1536px preserving aspect ratio), strip metadata,
     and safely re-encode JPEG, PNG, or static WEBP bytes.
 
+    Acquires a bounded process-wide semaphore before decoding/allocation and
+    raises ImageProcessingBusyError if capacity cannot be acquired in time.
     Does not mutate the caller's bytes and never includes internal exception details
     in raised ImageValidationError messages.
     """
@@ -125,12 +137,19 @@ def process_image_bytes(
             "Unsupported or invalid image format. Allowed formats: JPEG, PNG, WEBP."
         )
 
-    buffer = io.BytesIO(raw)
+    acquired = _IMAGE_PROCESSING_SEMAPHORE.acquire(timeout=queue_timeout_seconds)
+    if not acquired:
+        raise ImageProcessingBusyError(
+            "Image processing is temporarily busy. Please retry in a few seconds."
+        )
+
+    buffer: io.BytesIO | None = None
     opened: Image.Image | None = None
     transposed: Image.Image | None = None
     working: Image.Image | None = None
 
     try:
+        buffer = io.BytesIO(raw)
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             opened = Image.open(buffer)
@@ -216,4 +235,7 @@ def process_image_bytes(
             transposed.close()
         if opened is not None:
             opened.close()
-        buffer.close()
+        if buffer is not None:
+            buffer.close()
+        if acquired:
+            _IMAGE_PROCESSING_SEMAPHORE.release()
